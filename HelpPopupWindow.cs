@@ -11,7 +11,7 @@ namespace DisplayLullaby;
 
 internal sealed record HelpDisplayRow(string DeviceName, string Description, string Role);
 
-internal sealed record HelpHotkeyRow(string Key, string Description);
+internal sealed record HelpHotkeyRow(string Key, string Description, TrayAction? Action = null, string Target = "");
 
 internal sealed record HelpPopupContent(IReadOnlyList<HelpDisplayRow> Displays, IReadOnlyList<HelpHotkeyRow> Hotkeys);
 
@@ -22,8 +22,14 @@ internal sealed class HelpPopupWindow
     private const int MaxWidthDips = 640;
     internal const string DescriptionText =
         "F9 sends every monitor to Windows standby. F10 and F11 use DDC/CI to put one selected external display in temporary standby. Because DDC/CI can become unreliable after long standby periods, DisplayLullaby hands off to Windows standby after inactivity.";
+    private readonly Action<TrayAction, string> _executeCommand;
     private AvaloniaHelpPopupWindow? _window;
     private int _isVisible;
+
+    public HelpPopupWindow(Action<TrayAction, string> executeCommand)
+    {
+        _executeCommand = executeCommand;
+    }
 
     public bool IsVisible => Volatile.Read(ref _isVisible) != 0;
 
@@ -34,7 +40,7 @@ internal sealed class HelpPopupWindow
         AvaloniaUiHost.Invoke(() =>
         {
             AvaloniaUiHost.ApplySystemTheme();
-            _window ??= new AvaloniaHelpPopupWindow(MarkHidden);
+            _window ??= new AvaloniaHelpPopupWindow(MarkHidden, _executeCommand);
             _window.UpdateContent(content);
             _window.PrepareToShow();
 
@@ -223,12 +229,14 @@ internal sealed class HelpPopupWindow
 internal sealed class AvaloniaHelpPopupWindow : Window
 {
     private readonly Action _onHidden;
+    private readonly Action<TrayAction, string> _executeCommand;
     private DateTime _shownUtc = DateTime.MinValue;
     private bool _hiding;
 
-    public AvaloniaHelpPopupWindow(Action onHidden)
+    public AvaloniaHelpPopupWindow(Action onHidden, Action<TrayAction, string> executeCommand)
     {
         _onHidden = onHidden;
+        _executeCommand = executeCommand;
 
         Title = "DisplayLullaby";
         CanResize = false;
@@ -289,7 +297,7 @@ internal sealed class AvaloniaHelpPopupWindow : Window
         }
     }
 
-    private static Control BuildContent(HelpPopupContent content)
+    private Control BuildContent(HelpPopupContent content)
     {
         var stack = new StackPanel
         {
@@ -408,7 +416,7 @@ internal sealed class AvaloniaHelpPopupWindow : Window
         return grid;
     }
 
-    private static Control BuildHotkeys(IReadOnlyList<HelpHotkeyRow> hotkeys)
+    private Control BuildHotkeys(IReadOnlyList<HelpHotkeyRow> hotkeys)
     {
         var stack = new StackPanel
         {
@@ -417,19 +425,19 @@ internal sealed class AvaloniaHelpPopupWindow : Window
 
         if (hotkeys.Count == 0)
         {
-            stack.Children.Add(BuildActionRow("-", "No hotkeys configured"));
+            stack.Children.Add(BuildActionRow(new HelpHotkeyRow("-", "No hotkeys configured")));
             return stack;
         }
 
         foreach (var hotkey in hotkeys)
         {
-            stack.Children.Add(BuildActionRow(hotkey.Key, hotkey.Description));
+            stack.Children.Add(BuildActionRow(hotkey));
         }
 
         return stack;
     }
 
-    private static Control BuildActionRow(string key, string description)
+    private Control BuildActionRow(HelpHotkeyRow hotkey)
     {
         var grid = new Grid
         {
@@ -452,7 +460,7 @@ internal sealed class AvaloniaHelpPopupWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
-                Text = key,
+                Text = hotkey.Key,
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = Palette.AccentText,
@@ -464,7 +472,7 @@ internal sealed class AvaloniaHelpPopupWindow : Window
 
         var text = new TextBlock
         {
-            Text = description,
+            Text = hotkey.Description,
             FontSize = 14,
             Foreground = Palette.PrimaryText,
             VerticalAlignment = VerticalAlignment.Center,
@@ -476,16 +484,54 @@ internal sealed class AvaloniaHelpPopupWindow : Window
         grid.Children.Add(keyPill);
         grid.Children.Add(text);
 
-        return new Border
+        if (hotkey.Action is not { } action)
+        {
+            return new Border
+            {
+                Height = 34,
+                Background = Palette.HelpActionBackground,
+                BorderBrush = Palette.HelpActionBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10, 5),
+                Child = grid
+            };
+        }
+
+        var button = new Button
         {
             Height = 34,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center,
             Background = Palette.HelpActionBackground,
             BorderBrush = Palette.HelpActionBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(7),
             Padding = new Thickness(10, 5),
-            Child = grid
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Content = grid
         };
+        button.Resources["ButtonBackground"] = Palette.HelpActionBackground;
+        button.Resources["ButtonBorderBrush"] = Palette.HelpActionBorder;
+        button.Resources["ButtonBackgroundPointerOver"] = Palette.HelpActionHoverBackground;
+        button.Resources["ButtonBorderBrushPointerOver"] = Palette.HelpActionHoverBorder;
+        button.Resources["ButtonBackgroundPressed"] = Palette.StatusBackground;
+        button.Resources["ButtonBorderBrushPressed"] = Palette.AccentBorder;
+
+        var target = hotkey.Target;
+        button.Click += (_, _) =>
+        {
+            if (IsOpeningGracePeriod())
+            {
+                return;
+            }
+
+            HidePopup();
+            _executeCommand(action, target);
+        };
+
+        return button;
     }
 
     private static Control BuildDisplays(IReadOnlyList<HelpDisplayRow> displays)

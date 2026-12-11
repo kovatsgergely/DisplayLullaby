@@ -930,12 +930,16 @@ internal sealed class AvaloniaSettingsWindow : Window
 
         var primaryTarget = SelectedTargetValue(_primaryTargetCombo, _settings.PrimaryStandbyTarget);
         var secondaryTarget = SelectedTargetValue(_secondaryTargetCombo, _settings.SecondaryStandbyTarget);
+        var primaryMonitorId = SelectedTargetMonitorId(_primaryTargetCombo, primaryTarget, _settings.PrimaryStandbyTarget, _settings.PrimaryStandbyMonitorId);
+        var secondaryMonitorId = SelectedTargetMonitorId(_secondaryTargetCombo, secondaryTarget, _settings.SecondaryStandbyTarget, _settings.SecondaryStandbyMonitorId);
         var powerMode = ParsePowerMode(_powerModeCombo.SelectedItem as string ?? SerializePowerMode(_settings.PowerMode));
 
         settings = _settings with
         {
             PrimaryStandbyTarget = primaryTarget,
             SecondaryStandbyTarget = secondaryTarget,
+            PrimaryStandbyMonitorId = primaryMonitorId,
+            SecondaryStandbyMonitorId = secondaryMonitorId,
             PowerMode = powerMode,
             TemporaryStandbyIdleMinutes = idleMinutes,
             TemporaryStandbyWakeDelaySeconds = wakeDelaySeconds,
@@ -996,7 +1000,7 @@ internal sealed class AvaloniaSettingsWindow : Window
                          .ThenBy(static target => MonitorController.TrimDeviceName(target.DeviceName), StringComparer.OrdinalIgnoreCase))
             {
                 var value = MonitorController.TrimDeviceName(target.DeviceName);
-                AddOption(options, value, $"{value} - {target.Description}", isDetected: true);
+                AddOption(options, value, $"{value} - {target.Description}", isDetected: true, target.MonitorId);
             }
         }
         catch
@@ -1006,13 +1010,13 @@ internal sealed class AvaloniaSettingsWindow : Window
 
         foreach (var value in currentValues)
         {
-            AddOption(options, value, value, isDetected: false);
+            AddOption(options, value, value, isDetected: false, string.Empty);
         }
 
         if (options.Count == 0)
         {
-            AddOption(options, "DISPLAY1", "DISPLAY1", isDetected: false);
-            AddOption(options, "DISPLAY2", "DISPLAY2", isDetected: false);
+            AddOption(options, "DISPLAY1", "DISPLAY1", isDetected: false, string.Empty);
+            AddOption(options, "DISPLAY2", "DISPLAY2", isDetected: false, string.Empty);
         }
 
         return options
@@ -1048,12 +1052,12 @@ internal sealed class AvaloniaSettingsWindow : Window
         }
     }
 
-    private static void AddOption(List<TargetOption> options, string value, string label, bool isDetected)
+    private static void AddOption(List<TargetOption> options, string value, string label, bool isDetected, string monitorId)
     {
         var trimmed = value.Trim();
         if (trimmed.Length > 0 && !options.Any(option => option.Value.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
         {
-            options.Add(new TargetOption(trimmed, label.Trim(), isDetected));
+            options.Add(new TargetOption(trimmed, label.Trim(), isDetected, monitorId));
         }
     }
 
@@ -1064,6 +1068,18 @@ internal sealed class AvaloniaSettingsWindow : Window
             string text => text.Trim(),
             _ => fallback.Trim()
         };
+
+    private static string SelectedTargetMonitorId(ComboBox combo, string selectedTarget, string previousTarget, string previousMonitorId)
+    {
+        if (combo.SelectedItem is TargetOption option && option.IsDetected)
+        {
+            return option.MonitorId;
+        }
+
+        return selectedTarget.Equals(previousTarget, StringComparison.OrdinalIgnoreCase)
+            ? previousMonitorId
+            : string.Empty;
+    }
 
     private static string SerializePowerMode(MonitorPowerMode mode) =>
         mode switch
@@ -1182,7 +1198,7 @@ internal sealed class AvaloniaSettingsWindow : Window
         Secondary
     }
 
-    private sealed record TargetOption(string Value, string Label, bool IsDetected)
+    private sealed record TargetOption(string Value, string Label, bool IsDetected, string MonitorId)
     {
         public override string ToString() => Label;
     }

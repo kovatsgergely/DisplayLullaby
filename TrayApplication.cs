@@ -238,7 +238,7 @@ internal sealed unsafe class TrayApplication
         }
     }
 
-    private void Execute(TrayAction action, string target)
+    private void Execute(TrayAction action, string target, int? hotkeyId = null)
     {
         if (action == TrayAction.GlobalOff)
         {
@@ -266,43 +266,55 @@ internal sealed unsafe class TrayApplication
 
         if (action == TrayAction.TemporaryStandby)
         {
-            ExecuteTemporaryStandby(target);
+            ExecuteTemporaryStandby(target, hotkeyId);
             return;
         }
 
+        var effectiveTarget = ResolveLiveTarget(target, hotkeyId);
         var mode = action switch
         {
             TrayAction.Wake => MonitorPowerMode.On,
-            TrayAction.Toggle => ChooseToggleMode(target),
+            TrayAction.Toggle => ChooseToggleMode(effectiveTarget),
             _ => _config.SleepMode
         };
 
         if (mode == MonitorPowerMode.On)
         {
-            _standbyCoordinator.OnManualWakeStarted(target);
-            _targetSleepState[target] = false;
-            StartBackgroundWake(target, WakeContext.Manual);
+            _standbyCoordinator.OnManualWakeStarted(effectiveTarget);
+            _targetSleepState[effectiveTarget] = false;
+            StartBackgroundWake(effectiveTarget, WakeContext.Manual);
             SyncTemporaryStandbyTimer();
             return;
         }
 
-        CancelActiveWake(target);
-        _standbyCoordinator.OnManualSleep(target);
+        CancelActiveWake(effectiveTarget);
+        _standbyCoordinator.OnManualSleep(effectiveTarget);
 
-        if (!MonitorController.TryApplyPowerMode(target, mode))
+        if (!MonitorController.TryApplyPowerMode(effectiveTarget, mode))
         {
-            ShowBalloon("DisplayLullaby", $"Could not {action.ToString().ToLowerInvariant()} monitor '{target}'. Run DisplayLullaby list to inspect DDC/CI.");
+            ShowBalloon("DisplayLullaby", $"Could not {action.ToString().ToLowerInvariant()} monitor '{effectiveTarget}'. Run DisplayLullaby list to inspect DDC/CI.");
             SyncTemporaryStandbyTimer();
             return;
         }
 
-        _targetSleepState[target] = true;
+        _targetSleepState[effectiveTarget] = true;
         SyncTemporaryStandbyTimer();
     }
 
-    private void ExecuteTemporaryStandby(string target)
+    private void ExecuteTemporaryStandby(string configuredTarget, int? hotkeyId = null)
     {
         _helpPopup?.Hide();
+        if (_standbyCoordinator.MatchesActiveStandby(configuredTarget))
+        {
+            var activeTarget = _standbyCoordinator.ActiveStandbyTarget ?? configuredTarget;
+            _standbyCoordinator.OnManualWakeStarted(activeTarget);
+            _targetSleepState[activeTarget] = false;
+            StartBackgroundWake(activeTarget, WakeContext.FromInput);
+            SyncTemporaryStandbyTimer();
+            return;
+        }
+
+        var target = ResolveLiveTarget(configuredTarget, hotkeyId);
         if (_standbyCoordinator.MatchesActiveStandby(target))
         {
             var activeTarget = _standbyCoordinator.ActiveStandbyTarget ?? target;
@@ -343,19 +355,33 @@ internal sealed unsafe class TrayApplication
         _standbyCoordinator.BeginTemporaryStandby(
             target,
             DateTime.UtcNow,
-            TryGetLastInputTick(out var lastInputTick) ? lastInputTick : null);
+            TryGetLastInputTick(out var lastInputTick) ? lastInputTick : null,
+            aliasTarget: configuredTarget);
         SyncTemporaryStandbyTimer();
 
         if (_config.TemporaryStandbyIdleMinutes > 0)
         {
             ShowBalloon(
                 "DisplayLullaby",
-                $"Temporary DDC standby sent. Handoff after {_config.TemporaryStandbyIdleMinutes} idle minutes.");
+                $"Temporary DDC standby sent to {target}. Handoff after {_config.TemporaryStandbyIdleMinutes} idle minutes.");
         }
         else
         {
-            ShowBalloon("DisplayLullaby", "Temporary DDC standby sent. Automatic handoff is disabled.");
+            ShowBalloon("DisplayLullaby", $"Temporary DDC standby sent to {target}. Automatic handoff is disabled.");
         }
+    }
+
+    private string ResolveLiveTarget(string configuredTarget, int? hotkeyId = null)
+    {
+        if (configuredTarget.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            return configuredTarget;
+        }
+
+        var connected = MonitorController.GetConnectedDisplays();
+        return connected.Length == 0
+            ? configuredTarget
+            : _config.ResolveTarget(configuredTarget, connected, hotkeyId);
     }
 
     private void ShowHelp()
@@ -367,7 +393,7 @@ internal sealed unsafe class TrayApplication
         }
 
         _lastHelpToggleUtc = now;
-        _helpPopup ??= new HelpPopupWindow();
+        _helpPopup ??= new HelpPopupWindow((action, target) => PostToMessageLoop(() => Execute(action, target)));
 
         if (_helpPopup.IsVisible)
         {
@@ -397,7 +423,7 @@ internal sealed unsafe class TrayApplication
         {
             _settingsWindow = new SettingsWindow(
                 _hwnd,
-                _config.ToSettings(),
+                _config.ToSettings(MonitorController.GetConnectedDisplays()),
                 () => PostToMessageLoop(() => ReloadConfiguration(showBalloon: false)),
                 (action, target) => PostToMessageLoop(() => Execute(action, target)),
                 () => PostToMessageLoop(UnregisterConfiguredHotkeys),
@@ -414,6 +440,7 @@ internal sealed unsafe class TrayApplication
     private HelpPopupContent BuildHelpContent()
     {
         var displays = new List<HelpDisplayRow>();
+        var connectedDisplays = new List<ConnectedDisplay>();
 
         try
         {
@@ -422,7 +449,9 @@ internal sealed unsafe class TrayApplication
                          .OrderBy(static target => MonitorController.GetDisplayNumber(target.DeviceName))
                          .ThenBy(static target => TrimDeviceName(target.DeviceName), StringComparer.OrdinalIgnoreCase))
             {
-                displays.Add(new HelpDisplayRow(TrimDeviceName(target.DeviceName), target.Description, string.Empty));
+                var trimmedName = TrimDeviceName(target.DeviceName);
+                displays.Add(new HelpDisplayRow(trimmedName, target.Description, string.Empty));
+                connectedDisplays.Add(new ConnectedDisplay(trimmedName, target.Description, target.MonitorId, target.IsPrimary));
             }
         }
         catch
@@ -430,15 +459,26 @@ internal sealed unsafe class TrayApplication
             displays.Add(new HelpDisplayRow("-", "Could not read displays", ""));
         }
 
-        var hotkeys = _config.Hotkeys.Select(FormatHotkeyForHelp).ToArray();
+        var resolvedTargets = connectedDisplays.Count > 0
+            ? _config.ResolveHotkeyTargets(connectedDisplays)
+            : null;
+        var hotkeys = _config.Hotkeys
+            .Select(hotkey => FormatHotkeyForHelp(
+                hotkey,
+                resolvedTargets is not null && resolvedTargets.TryGetValue(hotkey.Id, out var resolved)
+                    ? resolved
+                    : hotkey.Target))
+            .ToArray();
         return new HelpPopupContent(displays, hotkeys);
     }
 
-    private static HelpHotkeyRow FormatHotkeyForHelp(HotkeyBinding hotkey)
+    private static HelpHotkeyRow FormatHotkeyForHelp(HotkeyBinding hotkey, string resolvedTarget)
     {
         var parts = hotkey.DisplayText.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var key = parts.Length > 0 ? parts[0] : hotkey.DisplayText;
-        var target = parts.Length > 2 ? parts[2] : hotkey.Target;
+        var target = string.IsNullOrWhiteSpace(resolvedTarget)
+            ? (parts.Length > 2 ? parts[2] : hotkey.Target)
+            : resolvedTarget;
 
         var description = hotkey.Action switch
         {
@@ -450,7 +490,7 @@ internal sealed unsafe class TrayApplication
             _ => hotkey.DisplayText
         };
 
-        return new HelpHotkeyRow(key, description);
+        return new HelpHotkeyRow(key, description, hotkey.Action, target);
     }
 
     private static string TrimDeviceName(string deviceName)
@@ -470,15 +510,14 @@ internal sealed unsafe class TrayApplication
         return MonitorController.ChooseToggleMode(target, _config.SleepMode);
     }
 
-    private string FormatTemporaryStandbyMenu(bool primary)
+    private string FormatTemporaryStandbyMenu(AppSettings settings, bool primary)
     {
-        var settings = _config.ToSettings();
         var hotkey = primary ? settings.PrimaryStandbyHotkey : settings.SecondaryStandbyHotkey;
         var target = TemporaryStandbyTarget(settings, primary);
         return $"Temporary standby / wake {target} ({hotkey})";
     }
 
-    private string TemporaryStandbyTarget(bool primary) => TemporaryStandbyTarget(_config.ToSettings(), primary);
+    private string TemporaryStandbyTarget(bool primary) => TemporaryStandbyTarget(_config.ToSettings(MonitorController.GetConnectedDisplays()), primary);
 
     private static string TemporaryStandbyTarget(AppSettings settings, bool primary)
     {
@@ -498,12 +537,13 @@ internal sealed unsafe class TrayApplication
 
         try
         {
+            var menuSettings = _config.ToSettings(MonitorController.GetConnectedDisplays());
             NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuSettings, "Settings...");
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
             NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuGlobalOff, "Turn all monitors off");
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
-            NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuTemporaryStandbyPrimary, FormatTemporaryStandbyMenu(primary: true));
-            NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuTemporaryStandbySecondary, FormatTemporaryStandbyMenu(primary: false));
+            NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuTemporaryStandbyPrimary, FormatTemporaryStandbyMenu(menuSettings, primary: true));
+            NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuTemporaryStandbySecondary, FormatTemporaryStandbyMenu(menuSettings, primary: false));
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
             AppendSessionRestoreMenu(menu);
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
@@ -1198,7 +1238,7 @@ internal sealed unsafe class TrayApplication
             case NativeMethods.WmHotkey:
                 if (_registeredHotkeys.TryGetValue((int)wParam, out var hotkey))
                 {
-                    Execute(hotkey.Action, hotkey.Target);
+                    Execute(hotkey.Action, hotkey.Target, hotkey.Id);
                 }
 
                 return 0;

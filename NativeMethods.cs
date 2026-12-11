@@ -49,6 +49,8 @@ internal static unsafe partial class NativeMethods
     public const int EnumCurrentSettings = -1;
     public const uint CdsReset = 0x40000000;
     public const int DispChangeSuccessful = 0;
+    public const uint EddGetDeviceInterfaceName = 0x00000001;
+    public const uint DisplayDeviceActive = 0x00000001;
     public static readonly Guid GuidConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
     public const uint NinSelect = WmUser;
     public const uint NinKeySelect = WmUser + 1;
@@ -226,6 +228,17 @@ internal static unsafe partial class NativeMethods
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct DisplayDevice
+    {
+        public uint cb;
+        public fixed ushort DeviceName[32];
+        public fixed ushort DeviceString[128];
+        public uint StateFlags;
+        public fixed ushort DeviceID[128];
+        public fixed ushort DeviceKey[128];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct Point
     {
         public int X;
@@ -369,6 +382,10 @@ internal static unsafe partial class NativeMethods
 
     [DllImport("user32.dll", EntryPoint = "ChangeDisplaySettingsExW", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DevMode lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "EnumDisplayDevicesW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumDisplayDevices(string? lpDevice, uint iDevNum, ref DisplayDevice lpDisplayDevice, uint dwFlags);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, uint flags);

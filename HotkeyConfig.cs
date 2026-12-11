@@ -27,7 +27,9 @@ internal sealed record AppSettings(
     int TemporaryStandbyIdleMinutes,
     int TemporaryStandbyWakeDelaySeconds,
     bool IdleDisplaysOffEnabled,
-    int IdleDisplaysOffMinutes);
+    int IdleDisplaysOffMinutes,
+    string PrimaryStandbyMonitorId = "",
+    string SecondaryStandbyMonitorId = "");
 
 internal sealed class AppConfig
 {
@@ -70,7 +72,9 @@ internal sealed class AppConfig
         int temporaryStandbyWakeDelaySeconds,
         IdleDisplayOffSettings idleDisplaysOff,
         IReadOnlyList<HotkeyBinding> hotkeys,
-        IReadOnlyList<string> warnings)
+        IReadOnlyList<string> warnings,
+        string primaryStandbyMonitorId,
+        string secondaryStandbyMonitorId)
     {
         SleepMode = sleepMode;
         TemporaryStandbyIdleMinutes = temporaryStandbyIdleMinutes;
@@ -78,6 +82,8 @@ internal sealed class AppConfig
         IdleDisplaysOff = idleDisplaysOff;
         Hotkeys = hotkeys;
         Warnings = warnings;
+        PrimaryStandbyMonitorId = primaryStandbyMonitorId;
+        SecondaryStandbyMonitorId = secondaryStandbyMonitorId;
     }
 
     public MonitorPowerMode SleepMode { get; }
@@ -91,6 +97,10 @@ internal sealed class AppConfig
     public IReadOnlyList<HotkeyBinding> Hotkeys { get; }
 
     public IReadOnlyList<string> Warnings { get; }
+
+    public string PrimaryStandbyMonitorId { get; }
+
+    public string SecondaryStandbyMonitorId { get; }
 
     public static string ConfigPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppDataFolderName, ConfigFileName);
@@ -116,9 +126,127 @@ internal sealed class AppConfig
         return Parse(File.ReadAllLines(path));
     }
 
-    public AppSettings ToSettings()
+    public AppSettings ToSettings(IReadOnlyList<ConnectedDisplay>? connectedDisplays = null)
     {
         var global = Hotkeys.FirstOrDefault(static hotkey => hotkey.Action == TrayAction.GlobalOff);
+        var (primary, secondary) = FindTemporaryStandbyHotkeys();
+
+        var primaryTarget = NormalizeRemovedRoleTarget(string.IsNullOrWhiteSpace(primary?.Target) ? "DISPLAY1" : primary.Target);
+        var secondaryTarget = NormalizeRemovedRoleTarget(string.IsNullOrWhiteSpace(secondary?.Target) ? "DISPLAY2" : secondary.Target);
+        var primaryMonitorId = PrimaryStandbyMonitorId;
+        var secondaryMonitorId = SecondaryStandbyMonitorId;
+
+        if (connectedDisplays is { Count: > 0 })
+        {
+            var resolved = DisplayTargetResolver.ResolveTargets(
+                [
+                    new HotkeyTargetSlot(primaryTarget, primaryMonitorId, PreferPrimary: true),
+                    new HotkeyTargetSlot(secondaryTarget, secondaryMonitorId, PreferPrimary: false)
+                ],
+                connectedDisplays);
+
+            primaryTarget = resolved[0];
+            secondaryTarget = resolved[1];
+
+            var primaryMatch = connectedDisplays.FirstOrDefault(display => DisplayTargetResolver.MatchesDisplay(display, primaryTarget));
+            var secondaryMatch = connectedDisplays.FirstOrDefault(display => DisplayTargetResolver.MatchesDisplay(display, secondaryTarget));
+            if (primaryMatch is not null && !string.IsNullOrWhiteSpace(primaryMatch.MonitorId))
+            {
+                primaryMonitorId = primaryMatch.MonitorId;
+            }
+
+            if (secondaryMatch is not null && !string.IsNullOrWhiteSpace(secondaryMatch.MonitorId))
+            {
+                secondaryMonitorId = secondaryMatch.MonitorId;
+            }
+        }
+
+        return new AppSettings(
+            ExtractHotkeyText(global, "F9"),
+            ExtractHotkeyText(primary, "F10"),
+            primaryTarget,
+            ExtractHotkeyText(secondary, "F11"),
+            secondaryTarget,
+            SleepMode,
+            TemporaryStandbyIdleMinutes,
+            TemporaryStandbyWakeDelaySeconds,
+            IdleDisplaysOff.Enabled,
+            IdleDisplaysOff.WaitMinutes,
+            primaryMonitorId,
+            secondaryMonitorId);
+    }
+
+    public IReadOnlyDictionary<int, string> ResolveHotkeyTargets(IReadOnlyList<ConnectedDisplay> connectedDisplays)
+    {
+        var (primary, secondary) = FindTemporaryStandbyHotkeys();
+        var perDisplayHotkeys = Hotkeys
+            .Where(static hotkey => hotkey.Action != TrayAction.GlobalOff)
+            .ToArray();
+
+        var slots = new HotkeyTargetSlot[perDisplayHotkeys.Length];
+        for (var i = 0; i < perDisplayHotkeys.Length; i++)
+        {
+            var binding = perDisplayHotkeys[i];
+            var isPrimarySlot = ReferenceEquals(binding, primary);
+            var isSecondarySlot = ReferenceEquals(binding, secondary);
+            var savedMonitorId = isPrimarySlot
+                ? PrimaryStandbyMonitorId
+                : isSecondarySlot
+                    ? SecondaryStandbyMonitorId
+                    : string.Empty;
+
+            slots[i] = new HotkeyTargetSlot(
+                binding.Target,
+                savedMonitorId,
+                PreferPrimary: isPrimarySlot || (!isSecondarySlot && binding.Target.Equals("DISPLAY1", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var resolvedTargets = DisplayTargetResolver.ResolveTargets(slots, connectedDisplays);
+        var map = new Dictionary<int, string>(Hotkeys.Count);
+        foreach (var hotkey in Hotkeys)
+        {
+            if (hotkey.Action == TrayAction.GlobalOff)
+            {
+                map[hotkey.Id] = hotkey.Target;
+            }
+        }
+
+        for (var i = 0; i < perDisplayHotkeys.Length; i++)
+        {
+            map[perDisplayHotkeys[i].Id] = resolvedTargets[i];
+        }
+
+        return map;
+    }
+
+    public string ResolveTarget(string configuredTarget, IReadOnlyList<ConnectedDisplay> connectedDisplays, int? hotkeyId = null)
+    {
+        if (connectedDisplays.Count == 0 || configuredTarget.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            return configuredTarget;
+        }
+
+        var map = ResolveHotkeyTargets(connectedDisplays);
+        if (hotkeyId.HasValue && map.TryGetValue(hotkeyId.Value, out var byId))
+        {
+            return byId;
+        }
+
+        var matchingBinding = Hotkeys.FirstOrDefault(hotkey =>
+            hotkey.Action != TrayAction.GlobalOff &&
+            hotkey.Target.Equals(configuredTarget, StringComparison.OrdinalIgnoreCase));
+        if (matchingBinding is not null && map.TryGetValue(matchingBinding.Id, out var byTarget))
+        {
+            return byTarget;
+        }
+
+        return DisplayTargetResolver.ResolveTargets(
+            [new HotkeyTargetSlot(configuredTarget, string.Empty, PreferPrimary: configuredTarget.Equals("DISPLAY1", StringComparison.OrdinalIgnoreCase))],
+            connectedDisplays)[0];
+    }
+
+    private (HotkeyBinding? Primary, HotkeyBinding? Secondary) FindTemporaryStandbyHotkeys()
+    {
         var temporaryHotkeys = Hotkeys
             .Where(static hotkey => hotkey.Action == TrayAction.TemporaryStandby)
             .ToArray();
@@ -127,18 +255,7 @@ internal sealed class AppConfig
                       ?? temporaryHotkeys.FirstOrDefault();
         var secondary = temporaryHotkeys.FirstOrDefault(static hotkey => hotkey.Target.Equals("DISPLAY2", StringComparison.OrdinalIgnoreCase))
                         ?? temporaryHotkeys.FirstOrDefault(hotkey => !ReferenceEquals(hotkey, primary));
-
-        return new AppSettings(
-            ExtractHotkeyText(global, "F9"),
-            ExtractHotkeyText(primary, "F10"),
-            NormalizeRemovedRoleTarget(string.IsNullOrWhiteSpace(primary?.Target) ? "DISPLAY1" : primary.Target),
-            ExtractHotkeyText(secondary, "F11"),
-            NormalizeRemovedRoleTarget(string.IsNullOrWhiteSpace(secondary?.Target) ? "DISPLAY2" : secondary.Target),
-            SleepMode,
-            TemporaryStandbyIdleMinutes,
-            TemporaryStandbyWakeDelaySeconds,
-            IdleDisplaysOff.Enabled,
-            IdleDisplaysOff.WaitMinutes);
+        return (primary, secondary);
     }
 
     public static void SaveSettings(AppSettings settings)
@@ -271,6 +388,27 @@ internal sealed class AppConfig
             return;
         }
 
+        var connected = MonitorController.GetConnectedDisplays();
+        if (connected.Length > 0)
+        {
+            var defaults = DisplayTargetResolver.ChooseDefaultTargets(connected);
+            var settings = new AppSettings(
+                "F9",
+                "F10",
+                defaults.PrimaryTarget,
+                "F11",
+                defaults.SecondaryTarget,
+                MonitorPowerMode.Standby,
+                15,
+                4,
+                IdleDisplayOffSettings.Default.Enabled,
+                IdleDisplayOffSettings.Default.WaitMinutes,
+                defaults.PrimaryMonitorId,
+                defaults.SecondaryMonitorId);
+            File.WriteAllText(path, BuildConfig(settings));
+            return;
+        }
+
         File.WriteAllText(path, DefaultConfig);
     }
 
@@ -370,6 +508,20 @@ internal sealed class AppConfig
     {
         var primaryTarget = NormalizeConfigToken(settings.PrimaryStandbyTarget, "DISPLAY1");
         var secondaryTarget = NormalizeConfigToken(settings.SecondaryStandbyTarget, "DISPLAY2");
+        var monitorIdLines = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(settings.PrimaryStandbyMonitorId))
+        {
+            monitorIdLines.Add($"PrimaryStandbyMonitorId={settings.PrimaryStandbyMonitorId.Trim()}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.SecondaryStandbyMonitorId))
+        {
+            monitorIdLines.Add($"SecondaryStandbyMonitorId={settings.SecondaryStandbyMonitorId.Trim()}");
+        }
+
+        var monitorIdSection = monitorIdLines.Count == 0
+            ? string.Empty
+            : Environment.NewLine + string.Join(Environment.NewLine, monitorIdLines);
 
         return $"""
             # DisplayLullaby tray configuration
@@ -384,7 +536,7 @@ internal sealed class AppConfig
             TemporaryStandbyWakeDelaySeconds={settings.TemporaryStandbyWakeDelaySeconds}
             Hotkey={settings.GlobalOffHotkey.Trim()} global-off all
             Hotkey={settings.PrimaryStandbyHotkey.Trim()} temporary-standby {primaryTarget}
-            Hotkey={settings.SecondaryStandbyHotkey.Trim()} temporary-standby {secondaryTarget}
+            Hotkey={settings.SecondaryStandbyHotkey.Trim()} temporary-standby {secondaryTarget}{monitorIdSection}
 
             # After IdleDisplaysOffMinutes without keyboard/mouse input, turn all monitors off with the F9-style
             # Windows global monitor-off command. Skipped while video, a presentation, or a full-screen app keeps the display on.
@@ -447,6 +599,8 @@ internal sealed class AppConfig
         var temporaryStandbyIdleMinutes = 15;
         var temporaryStandbyWakeDelaySeconds = 4;
         var idleDisplaysOff = IdleDisplayOffSettings.Default;
+        var primaryStandbyMonitorId = string.Empty;
+        var secondaryStandbyMonitorId = string.Empty;
         var hotkeys = new List<HotkeyBinding>();
         var warnings = new List<string>();
         var nextHotkeyId = 100;
@@ -455,6 +609,29 @@ internal sealed class AppConfig
         foreach (var rawLine in lines)
         {
             lineNumber++;
+            var trimmedRaw = rawLine.Trim();
+            if (trimmedRaw.Length == 0 || trimmedRaw.StartsWith('#'))
+            {
+                continue;
+            }
+
+            var rawSplitAt = trimmedRaw.IndexOf('=');
+            if (rawSplitAt > 0)
+            {
+                var rawName = trimmedRaw[..rawSplitAt].Trim();
+                if (rawName.Equals("PrimaryStandbyMonitorId", StringComparison.OrdinalIgnoreCase))
+                {
+                    primaryStandbyMonitorId = trimmedRaw[(rawSplitAt + 1)..].Trim();
+                    continue;
+                }
+
+                if (rawName.Equals("SecondaryStandbyMonitorId", StringComparison.OrdinalIgnoreCase))
+                {
+                    secondaryStandbyMonitorId = trimmedRaw[(rawSplitAt + 1)..].Trim();
+                    continue;
+                }
+            }
+
             var line = StripComment(rawLine).Trim();
             if (line.Length == 0)
             {
@@ -546,7 +723,15 @@ internal sealed class AppConfig
         }
 
         AddDuplicateHotkeyWarnings(hotkeys, warnings);
-        return new AppConfig(sleepMode, temporaryStandbyIdleMinutes, temporaryStandbyWakeDelaySeconds, idleDisplaysOff, hotkeys, warnings);
+        return new AppConfig(
+            sleepMode,
+            temporaryStandbyIdleMinutes,
+            temporaryStandbyWakeDelaySeconds,
+            idleDisplaysOff,
+            hotkeys,
+            warnings,
+            primaryStandbyMonitorId,
+            secondaryStandbyMonitorId);
     }
 
     private static void AddDuplicateHotkeyWarnings(IReadOnlyList<HotkeyBinding> hotkeys, List<string> warnings)

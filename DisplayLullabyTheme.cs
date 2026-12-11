@@ -60,6 +60,8 @@ internal sealed class DisplayLullabyPalette
         WarningBorder: Brush(245, 158, 11),
         HelpActionBackground: Brush(239, 246, 255),
         HelpActionBorder: Brush(191, 219, 254),
+        HelpActionHoverBackground: Brush(219, 234, 254),
+        HelpActionHoverBorder: Brush(96, 165, 250),
         HelpRowBackground: Brush(248, 250, 252),
         HelpRowBorder: Brush(226, 232, 240));
 
@@ -86,6 +88,8 @@ internal sealed class DisplayLullabyPalette
         WarningBorder: Brush(180, 119, 31),
         HelpActionBackground: Brush(18, 31, 49),
         HelpActionBorder: Brush(51, 96, 159),
+        HelpActionHoverBackground: Brush(25, 45, 72),
+        HelpActionHoverBorder: Brush(88, 146, 224),
         HelpRowBackground: Brush(22, 26, 34),
         HelpRowBorder: Brush(48, 55, 68));
 
@@ -112,6 +116,8 @@ internal sealed class DisplayLullabyPalette
         IBrush WarningBorder,
         IBrush HelpActionBackground,
         IBrush HelpActionBorder,
+        IBrush HelpActionHoverBackground,
+        IBrush HelpActionHoverBorder,
         IBrush HelpRowBackground,
         IBrush HelpRowBorder)
     {
@@ -137,6 +143,8 @@ internal sealed class DisplayLullabyPalette
         this.WarningBorder = WarningBorder;
         this.HelpActionBackground = HelpActionBackground;
         this.HelpActionBorder = HelpActionBorder;
+        this.HelpActionHoverBackground = HelpActionHoverBackground;
+        this.HelpActionHoverBorder = HelpActionHoverBorder;
         this.HelpRowBackground = HelpRowBackground;
         this.HelpRowBorder = HelpRowBorder;
     }
@@ -184,6 +192,10 @@ internal sealed class DisplayLullabyPalette
     public IBrush HelpActionBackground { get; }
 
     public IBrush HelpActionBorder { get; }
+
+    public IBrush HelpActionHoverBackground { get; }
+
+    public IBrush HelpActionHoverBorder { get; }
 
     public IBrush HelpRowBackground { get; }
 

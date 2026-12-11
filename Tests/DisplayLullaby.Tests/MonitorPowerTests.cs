@@ -448,4 +448,102 @@ public sealed class TemporaryStandbyCoordinatorTests
         Assert.Equal(ConsolePowerActionKind.WakeTargetNow, recovery.Kind);
         Assert.Equal("DISPLAY2", recovery.Target);
     }
+
+    [Fact]
+    public void ActiveStandbyMatchesConfiguredAliasEvenWhenResolvedDisplayChanges()
+    {
+        var coordinator = new TemporaryStandbyCoordinator();
+        coordinator.BeginTemporaryStandby("DISPLAY5", T0, lastInputTick: 100, aliasTarget: "DISPLAY2");
+
+        Assert.True(coordinator.MatchesActiveStandby("DISPLAY5"));
+        Assert.True(coordinator.MatchesActiveStandby("DISPLAY2"));
+        Assert.Equal("DISPLAY5", coordinator.ActiveStandbyTarget);
+        Assert.False(coordinator.MatchesActiveStandby("DISPLAY1"));
+    }
+}
+
+public sealed class DisplayTargetResolverTests
+{
+    private static readonly ConnectedDisplay AorusDisplay1 = new(
+        "DISPLAY1",
+        "AORUS FO32U2",
+        @"\\?\DISPLAY#GBT3214#5&22cf5044&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+        IsPrimary: true);
+
+    private static readonly ConnectedDisplay DellDisplay5 = new(
+        "DISPLAY5",
+        "Dell U2725QE (DP HDR)",
+        @"\\?\DISPLAY#DEL4363#4&2c97a94a&0&UID12355#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+        IsPrimary: false);
+
+    private static readonly ConnectedDisplay ThirdDisplay6 = new(
+        "DISPLAY6",
+        "LG UltraFine",
+        @"\\?\DISPLAY#GSM5B7F#4&11111111&0&UID9999#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+        IsPrimary: false);
+
+    [Fact]
+    public void StaleDisplay2FallsBackToUnclaimedDisplay5OnHybridGpuSystem()
+    {
+        var resolved = DisplayTargetResolver.ResolveTargets(
+            [
+                new HotkeyTargetSlot("DISPLAY1", "", PreferPrimary: true),
+                new HotkeyTargetSlot("DISPLAY2", "", PreferPrimary: false)
+            ],
+            [AorusDisplay1, DellDisplay5]);
+
+        Assert.Equal(["DISPLAY1", "DISPLAY5"], resolved);
+    }
+
+    [Fact]
+    public void StaleDisplay2DoesNotStealDisplay1WhenOnlyOneMonitorIsConnected()
+    {
+        var resolved = DisplayTargetResolver.ResolveTargets(
+            [
+                new HotkeyTargetSlot("DISPLAY1", "", PreferPrimary: true),
+                new HotkeyTargetSlot("DISPLAY2", "", PreferPrimary: false)
+            ],
+            [AorusDisplay1]);
+
+        Assert.Equal(["DISPLAY1", "DISPLAY2"], resolved);
+    }
+
+    [Fact]
+    public void SavedMonitorIdFollowsPhysicalMonitorAcrossRenumberingWithThreeDisplays()
+    {
+        var renumberedThird = ThirdDisplay6 with { DeviceName = "DISPLAY3" };
+
+        var resolved = DisplayTargetResolver.ResolveTargets(
+            [
+                new HotkeyTargetSlot("DISPLAY1", AorusDisplay1.MonitorId, PreferPrimary: true),
+                new HotkeyTargetSlot("DISPLAY6", ThirdDisplay6.MonitorId, PreferPrimary: false)
+            ],
+            [AorusDisplay1, DellDisplay5, renumberedThird]);
+
+        Assert.Equal(["DISPLAY1", "DISPLAY3"], resolved);
+    }
+
+    [Fact]
+    public void NonDisplayNameTargetIsNotReassignedToAnotherMonitorWhenDisconnected()
+    {
+        var resolved = DisplayTargetResolver.ResolveTargets(
+            [
+                new HotkeyTargetSlot("DISPLAY1", "", PreferPrimary: true),
+                new HotkeyTargetSlot("BenQ", "", PreferPrimary: false)
+            ],
+            [AorusDisplay1, DellDisplay5]);
+
+        Assert.Equal(["DISPLAY1", "BenQ"], resolved);
+    }
+
+    [Fact]
+    public void ChooseDefaultTargetsUsesDetectedHybridGpuNamesAndMonitorIds()
+    {
+        var defaults = DisplayTargetResolver.ChooseDefaultTargets([DellDisplay5, AorusDisplay1]);
+
+        Assert.Equal("DISPLAY1", defaults.PrimaryTarget);
+        Assert.Equal("DISPLAY5", defaults.SecondaryTarget);
+        Assert.Equal(AorusDisplay1.MonitorId, defaults.PrimaryMonitorId);
+        Assert.Equal(DellDisplay5.MonitorId, defaults.SecondaryMonitorId);
+    }
 }

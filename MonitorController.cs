@@ -9,7 +9,8 @@ internal sealed record DisplayTarget(
     string DeviceName,
     string Description,
     NativeMethods.Rect Bounds,
-    bool IsPrimary);
+    bool IsPrimary,
+    string MonitorId = "");
 
 internal sealed class MonitorSession : IDisposable
 {
@@ -88,6 +89,8 @@ internal static unsafe class MonitorController
                 continue;
             }
 
+            var monitorId = TryGetMonitorInterfaceId(deviceName);
+
             foreach (var physicalMonitor in physicalMonitors)
             {
                 var description = NativeMethods.ReadFixedString(
@@ -101,7 +104,8 @@ internal static unsafe class MonitorController
                     deviceName,
                     string.IsNullOrWhiteSpace(description) ? "(unnamed monitor)" : description,
                     info.rcMonitor,
-                    (info.dwFlags & NativeMethods.MonitorInfoPrimary) == NativeMethods.MonitorInfoPrimary));
+                    (info.dwFlags & NativeMethods.MonitorInfoPrimary) == NativeMethods.MonitorInfoPrimary,
+                    monitorId));
             }
         }
 
@@ -133,6 +137,25 @@ internal static unsafe class MonitorController
         }
 
         return 0;
+    }
+
+    public static ConnectedDisplay[] GetConnectedDisplays()
+    {
+        try
+        {
+            using var session = OpenSession();
+            return session.Targets
+                .Select(static target => new ConnectedDisplay(
+                    TrimDeviceName(target.DeviceName),
+                    target.Description,
+                    target.MonitorId,
+                    target.IsPrimary))
+                .ToArray();
+        }
+        catch
+        {
+            return Array.Empty<ConnectedDisplay>();
+        }
     }
 
     public static bool TryGetRoleDisplayName(bool primary, out string displayName)
@@ -653,6 +676,46 @@ internal static unsafe class MonitorController
             IntPtr.Zero);
 
         return result == NativeMethods.DispChangeSuccessful;
+    }
+
+    private static string TryGetMonitorInterfaceId(string adapterDeviceName)
+    {
+        if (string.IsNullOrWhiteSpace(adapterDeviceName))
+        {
+            return string.Empty;
+        }
+
+        var fallback = string.Empty;
+        for (uint i = 0; i < 8; i++)
+        {
+            var device = new NativeMethods.DisplayDevice
+            {
+                cb = (uint)sizeof(NativeMethods.DisplayDevice)
+            };
+
+            if (!NativeMethods.EnumDisplayDevices(adapterDeviceName, i, ref device, NativeMethods.EddGetDeviceInterfaceName))
+            {
+                break;
+            }
+
+            var id = NativeMethods.ReadFixedString(device.DeviceID, 128);
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                continue;
+            }
+
+            if ((device.StateFlags & NativeMethods.DisplayDeviceActive) != 0)
+            {
+                return id;
+            }
+
+            if (fallback.Length == 0)
+            {
+                fallback = id;
+            }
+        }
+
+        return fallback;
     }
 
     private static bool TryNormalizeDisplayDeviceName(string targetText, out string deviceName)

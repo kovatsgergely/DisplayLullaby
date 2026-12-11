@@ -72,15 +72,21 @@ internal sealed class TemporaryStandbyCoordinator
         }
 
         return target.Equals("all", StringComparison.OrdinalIgnoreCase) ||
-               standby.Target.Equals(target, StringComparison.OrdinalIgnoreCase);
+               standby.Target.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrEmpty(standby.AliasTarget) &&
+                standby.AliasTarget.Equals(target, StringComparison.OrdinalIgnoreCase));
     }
 
-    public void BeginTemporaryStandby(string target, DateTime nowUtc, uint? lastInputTick)
+    public void BeginTemporaryStandby(string target, DateTime nowUtc, uint? lastInputTick, string? aliasTarget = null)
     {
         _handoff = null;
         ClearFollowUpIfMatching(target);
         ClearUnverifiedIfMatching(target);
-        _standby = new ActiveStandby(target, nowUtc, lastInputTick ?? 0, _consoleDisplayOff);
+        var normalizedAlias = !string.IsNullOrWhiteSpace(aliasTarget) &&
+                              !aliasTarget.Equals(target, StringComparison.OrdinalIgnoreCase)
+            ? aliasTarget.Trim()
+            : null;
+        _standby = new ActiveStandby(target, normalizedAlias, nowUtc, lastInputTick ?? 0, _consoleDisplayOff);
     }
 
     public void ClearAll()
@@ -471,6 +477,7 @@ internal sealed class TemporaryStandbyCoordinator
 
     private sealed record ActiveStandby(
         string Target,
+        string? AliasTarget,
         DateTime StartedUtc,
         uint LastInputTick,
         bool ConsoleWentOffDuringStandby);
