@@ -261,16 +261,17 @@ public sealed class TemporaryStandbyCoordinatorTests
         coordinator.BeginTemporaryStandby("DISPLAY2", T0, lastInputTick: 100);
 
         // Input within 1200ms grace period updates the baseline instead of waking immediately.
-        var duringGrace = coordinator.Poll(T0.AddMilliseconds(500), lastInputTick: 200, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var duringGrace = coordinator.Poll(T0.AddMilliseconds(500), lastInputTick: 200);
         Assert.Equal(StandbyPollActionKind.None, duringGrace.Kind);
         Assert.True(coordinator.HasActiveStandby);
 
-        // No new input after grace period: remains in standby.
-        var stillIdle = coordinator.Poll(T0.AddSeconds(2), lastInputTick: 200, idleTime: TimeSpan.FromSeconds(1.5), temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        // No new input even after long inactivity (e.g. watching a movie): remains in standby until IdleDisplaysOff or input.
+        var stillIdle = coordinator.Poll(T0.AddMinutes(45), lastInputTick: 200);
         Assert.Equal(StandbyPollActionKind.None, stillIdle.Kind);
+        Assert.True(coordinator.HasActiveStandby);
 
         // New input after grace period: wakes target without needing post-DPMS follow-up.
-        var woke = coordinator.Poll(T0.AddSeconds(3), lastInputTick: 300, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var woke = coordinator.Poll(T0.AddMinutes(46), lastInputTick: 300);
         Assert.Equal(StandbyPollActionKind.WakeFromInput, woke.Kind);
         Assert.Equal("DISPLAY2", woke.Target);
         Assert.False(woke.ScheduleFollowUp);
@@ -295,15 +296,15 @@ public sealed class TemporaryStandbyCoordinatorTests
         Assert.False(sendNow);
 
         // Accidental mouse nudge inside the 1200ms F9 grace period does not cancel handoff.
-        var duringGrace = coordinator.Poll(tPressF9.AddMilliseconds(800), lastInputTick: 600, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var duringGrace = coordinator.Poll(tPressF9.AddMilliseconds(800), lastInputTick: 600);
         Assert.Equal(StandbyPollActionKind.None, duringGrace.Kind);
 
         // Before 4s elapses from DelayStartedUtc: still waiting.
-        var waiting = coordinator.Poll(tPressF9.AddSeconds(3.5), lastInputTick: 600, idleTime: TimeSpan.FromSeconds(2.7), temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var waiting = coordinator.Poll(tPressF9.AddSeconds(3.5), lastInputTick: 600);
         Assert.Equal(StandbyPollActionKind.None, waiting.Kind);
 
         // After 4s delay: sends Windows global power-off.
-        var ready = coordinator.Poll(tPressF9.AddSeconds(4.3), lastInputTick: 600, idleTime: TimeSpan.FromSeconds(3.5), temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var ready = coordinator.Poll(tPressF9.AddSeconds(4.3), lastInputTick: 600);
         Assert.Equal(StandbyPollActionKind.SendGlobalPowerOff, ready.Kind);
         Assert.False(coordinator.HasActiveHandoff);
         Assert.False(coordinator.NeedsPolling);
@@ -353,15 +354,15 @@ public sealed class TemporaryStandbyCoordinatorTests
         var coordinator = new TemporaryStandbyCoordinator();
         coordinator.BeginTemporaryStandby("DISPLAY2", T0, lastInputTick: 100);
 
-        var tIdle = T0.AddMinutes(15);
-        var startHandoff = coordinator.Poll(tIdle, lastInputTick: 100, idleTime: TimeSpan.FromMinutes(15), temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
-        Assert.Equal(StandbyPollActionKind.StartIdleHandoffWake, startHandoff.Kind);
+        var tIdle = T0.AddMinutes(10);
+        var startHandoff = coordinator.OnIdleDisplayOffTriggered(tIdle, lastInputTick: 100, wakeDelaySeconds: 4);
+        Assert.Equal(GlobalOffActionKind.StartHandoffWake, startHandoff.Kind);
 
         var sendNow = coordinator.CompleteHandoffWake("DISPLAY2", WakeOutcome.VerifiedOn, tIdle.AddMilliseconds(250), lastInputTick: 100);
         Assert.False(sendNow);
 
         // User moves mouse 1 second into the 4-second wake delay -> cancels global power-off.
-        var cancelled = coordinator.Poll(tIdle.AddSeconds(1.25), lastInputTick: 999, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var cancelled = coordinator.Poll(tIdle.AddSeconds(1.25), lastInputTick: 999);
         Assert.Equal(StandbyPollActionKind.CancelHandoffDelay, cancelled.Kind);
         Assert.False(coordinator.HasActiveHandoff);
         Assert.False(coordinator.NeedsPolling);
@@ -390,10 +391,10 @@ public sealed class TemporaryStandbyCoordinatorTests
         Assert.True(coordinator.HasPendingWakeFollowUp);
 
         // Follow-up #1 fires after FirstFollowUpDelay (1.5s).
-        var beforeDue = coordinator.Poll(tResume.AddMilliseconds(1000), lastInputTick: 500, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var beforeDue = coordinator.Poll(tResume.AddMilliseconds(1000), lastInputTick: 500);
         Assert.Equal(StandbyPollActionKind.None, beforeDue.Kind);
 
-        var followUp1 = coordinator.Poll(tResume.AddMilliseconds(1600), lastInputTick: 500, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var followUp1 = coordinator.Poll(tResume.AddMilliseconds(1600), lastInputTick: 500);
         Assert.Equal(StandbyPollActionKind.RunWakeFollowUp, followUp1.Kind);
         Assert.Equal("DISPLAY2", followUp1.Target);
 
@@ -414,12 +415,12 @@ public sealed class TemporaryStandbyCoordinatorTests
         Assert.Equal(ConsolePowerActionKind.WakeTargetNow, onAction.Kind);
 
         // Attempt 1
-        var f1 = coordinator.Poll(tResume.AddSeconds(2), lastInputTick: 200, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var f1 = coordinator.Poll(tResume.AddSeconds(2), lastInputTick: 200);
         Assert.Equal(StandbyPollActionKind.RunWakeFollowUp, f1.Kind);
         coordinator.OnWakeFinished("DISPLAY2", WakeOutcome.SentUnverified, scheduleFollowUpIfUnverified: false, tResume.AddSeconds(2.2));
 
         // Attempt 2 (final)
-        var f2 = coordinator.Poll(tResume.AddSeconds(5), lastInputTick: 200, idleTime: TimeSpan.Zero, temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 4);
+        var f2 = coordinator.Poll(tResume.AddSeconds(5), lastInputTick: 200);
         Assert.Equal(StandbyPollActionKind.RunWakeFollowUp, f2.Kind);
         coordinator.OnWakeFinished("DISPLAY2", WakeOutcome.SentUnverified, scheduleFollowUpIfUnverified: false, tResume.AddSeconds(5.2));
 
@@ -434,9 +435,9 @@ public sealed class TemporaryStandbyCoordinatorTests
         var coordinator = new TemporaryStandbyCoordinator();
         coordinator.BeginTemporaryStandby("DISPLAY2", T0, lastInputTick: 100);
 
-        var tIdle = T0.AddMinutes(15);
-        var start = coordinator.Poll(tIdle, lastInputTick: 100, idleTime: TimeSpan.FromMinutes(15), temporaryStandbyIdleMinutes: 15, wakeDelaySeconds: 0);
-        Assert.Equal(StandbyPollActionKind.StartIdleHandoffWake, start.Kind);
+        var tIdle = T0.AddMinutes(10);
+        var start = coordinator.OnIdleDisplayOffTriggered(tIdle, lastInputTick: 100, wakeDelaySeconds: 0);
+        Assert.Equal(GlobalOffActionKind.StartHandoffWake, start.Kind);
 
         // Even though DDC wake failed, handoff still allows global power-off so the primary monitor doesn't stay on.
         var sendNow = coordinator.CompleteHandoffWake("DISPLAY2", WakeOutcome.Failed, tIdle.AddSeconds(2), lastInputTick: 100);

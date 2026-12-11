@@ -4,7 +4,6 @@ internal enum StandbyPollActionKind
 {
     None,
     WakeFromInput,
-    StartIdleHandoffWake,
     SendGlobalPowerOff,
     CancelHandoffDelay,
     RunWakeFollowUp
@@ -326,12 +325,7 @@ internal sealed class TemporaryStandbyCoordinator
         return new ConsolePowerAction(ConsolePowerActionKind.None);
     }
 
-    public StandbyPollAction Poll(
-        DateTime nowUtc,
-        uint? lastInputTick,
-        TimeSpan? idleTime,
-        int temporaryStandbyIdleMinutes,
-        int wakeDelaySeconds)
+    public StandbyPollAction Poll(DateTime nowUtc, uint? lastInputTick)
     {
         if (_handoff is { } handoff)
         {
@@ -380,24 +374,6 @@ internal sealed class TemporaryStandbyCoordinator
                     StandbyPollActionKind.WakeFromInput,
                     standby.Target,
                     ScheduleFollowUp: needFollowUp);
-            }
-            else if (temporaryStandbyIdleMinutes > 0 &&
-                     idleTime.HasValue &&
-                     idleTime.Value >= TimeSpan.FromMinutes(temporaryStandbyIdleMinutes))
-            {
-                _standby = null;
-                ClearFollowUpIfMatching(standby.Target);
-                _handoff = new HandoffState(
-                    standby.Target,
-                    TriggeredByGlobalOff: false,
-                    WakeDelaySeconds: Math.Max(0, wakeDelaySeconds),
-                    StartedUtc: nowUtc,
-                    LastInputTick: lastInputTick ?? standby.LastInputTick,
-                    WaitingForDelay: false,
-                    DelayStartedUtc: DateTime.MinValue,
-                    WakeVerified: false);
-
-                return new StandbyPollAction(StandbyPollActionKind.StartIdleHandoffWake, standby.Target);
             }
         }
 

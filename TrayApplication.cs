@@ -359,15 +359,15 @@ internal sealed unsafe class TrayApplication
             aliasTarget: configuredTarget);
         SyncTemporaryStandbyTimer();
 
-        if (_config.TemporaryStandbyIdleMinutes > 0)
+        if (_config.IdleDisplaysOff.Enabled)
         {
             ShowBalloon(
                 "DisplayLullaby",
-                $"Temporary DDC standby sent to {target}. Handoff after {_config.TemporaryStandbyIdleMinutes} idle minutes.");
+                $"Temporary DDC standby sent to {target}. Move mouse or press a key to wake (all off after {_config.IdleDisplaysOff.WaitMinutes} idle min).");
         }
         else
         {
-            ShowBalloon("DisplayLullaby", $"Temporary DDC standby sent to {target}. Automatic handoff is disabled.");
+            ShowBalloon("DisplayLullaby", $"Temporary DDC standby sent to {target}. Move mouse or press a key to wake.");
         }
     }
 
@@ -1011,14 +1011,10 @@ internal sealed unsafe class TrayApplication
     private void PollTemporaryStandby()
     {
         var hasInput = TryGetLastInputTick(out var lastInputTick);
-        var hasIdle = TryGetIdleTime(out var idleTime);
 
         var action = _standbyCoordinator.Poll(
             DateTime.UtcNow,
-            hasInput ? lastInputTick : null,
-            hasIdle ? idleTime : null,
-            _config.TemporaryStandbyIdleMinutes,
-            _config.TemporaryStandbyWakeDelaySeconds);
+            hasInput ? lastInputTick : null);
 
         switch (action.Kind)
         {
@@ -1027,11 +1023,6 @@ internal sealed unsafe class TrayApplication
                 StartBackgroundWake(
                     action.Target,
                     action.ScheduleFollowUp ? WakeContext.Recovery : WakeContext.FromInput);
-                break;
-
-            case StandbyPollActionKind.StartIdleHandoffWake:
-                _targetSleepState[action.Target] = false;
-                StartBackgroundWake(action.Target, WakeContext.Handoff);
                 break;
 
             case StandbyPollActionKind.SendGlobalPowerOff:
@@ -1125,19 +1116,6 @@ internal sealed unsafe class TrayApplication
         }
 
         SendAllMonitorsOff("Could not turn monitors off after idle");
-    }
-
-    private static bool TryGetIdleTime(out TimeSpan idleTime)
-    {
-        if (!TryGetLastInputTick(out var lastInputTick))
-        {
-            idleTime = TimeSpan.Zero;
-            return false;
-        }
-
-        var milliseconds = unchecked((uint)Environment.TickCount - lastInputTick);
-        idleTime = TimeSpan.FromMilliseconds(milliseconds);
-        return true;
     }
 
     private static bool TryGetLastInputTick(out uint lastInputTick)

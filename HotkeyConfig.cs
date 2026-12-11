@@ -24,7 +24,6 @@ internal sealed record AppSettings(
     string SecondaryStandbyHotkey,
     string SecondaryStandbyTarget,
     MonitorPowerMode PowerMode,
-    int TemporaryStandbyIdleMinutes,
     int TemporaryStandbyWakeDelaySeconds,
     bool IdleDisplaysOffEnabled,
     int IdleDisplaysOffMinutes,
@@ -48,13 +47,12 @@ internal sealed class AppConfig
         # global-off ignores target and turns all monitors off using Windows.
         Hotkey=F9 global-off all
 
-        # temporary-standby uses DDC/CI only as a short-term per-monitor standby.
+        # temporary-standby uses DDC/CI as a short-term per-monitor standby until input.
         # Press the same hotkey again, or press any key / move the mouse after a brief
-        # grace period, to wake the monitor and cancel the automatic handoff.
-        # After this many minutes without keyboard/mouse input, DisplayLullaby wakes
-        # the DDC monitor, waits briefly, then uses the Windows global monitor-off command.
-        # Set TemporaryStandbyIdleMinutes=0 to disable the automatic handoff.
-        TemporaryStandbyIdleMinutes=15
+        # grace period, to wake the monitor.
+        # When F9 or Idle monitors off turns all monitors off while a display is in
+        # temporary standby, DisplayLullaby wakes that monitor first, waits briefly,
+        # then sends the Windows global monitor-off command.
         TemporaryStandbyWakeDelaySeconds=4
         Hotkey=F10 temporary-standby DISPLAY1
         Hotkey=F11 temporary-standby DISPLAY2
@@ -68,7 +66,6 @@ internal sealed class AppConfig
 
     private AppConfig(
         MonitorPowerMode sleepMode,
-        int temporaryStandbyIdleMinutes,
         int temporaryStandbyWakeDelaySeconds,
         IdleDisplayOffSettings idleDisplaysOff,
         IReadOnlyList<HotkeyBinding> hotkeys,
@@ -77,7 +74,6 @@ internal sealed class AppConfig
         string secondaryStandbyMonitorId)
     {
         SleepMode = sleepMode;
-        TemporaryStandbyIdleMinutes = temporaryStandbyIdleMinutes;
         TemporaryStandbyWakeDelaySeconds = temporaryStandbyWakeDelaySeconds;
         IdleDisplaysOff = idleDisplaysOff;
         Hotkeys = hotkeys;
@@ -87,8 +83,6 @@ internal sealed class AppConfig
     }
 
     public MonitorPowerMode SleepMode { get; }
-
-    public int TemporaryStandbyIdleMinutes { get; }
 
     public int TemporaryStandbyWakeDelaySeconds { get; }
 
@@ -168,7 +162,6 @@ internal sealed class AppConfig
             ExtractHotkeyText(secondary, "F11"),
             secondaryTarget,
             SleepMode,
-            TemporaryStandbyIdleMinutes,
             TemporaryStandbyWakeDelaySeconds,
             IdleDisplaysOff.Enabled,
             IdleDisplaysOff.WaitMinutes,
@@ -313,12 +306,6 @@ internal sealed class AppConfig
             return false;
         }
 
-        if (settings.TemporaryStandbyIdleMinutes is < 0 or > 1440)
-        {
-            warning = "Idle handoff minutes must be between 0 and 1440.";
-            return false;
-        }
-
         if (settings.TemporaryStandbyWakeDelaySeconds is < 0 or > 60)
         {
             warning = "Wake delay seconds must be between 0 and 60.";
@@ -399,7 +386,6 @@ internal sealed class AppConfig
                 "F11",
                 defaults.SecondaryTarget,
                 MonitorPowerMode.Standby,
-                15,
                 4,
                 IdleDisplayOffSettings.Default.Enabled,
                 IdleDisplayOffSettings.Default.WaitMinutes,
@@ -527,12 +513,11 @@ internal sealed class AppConfig
             # DisplayLullaby tray configuration
             #
             # F9 uses the Windows global monitor-off command.
-            # F10 uses DDC/CI only as a temporary standby/wake toggle for {primaryTarget}.
-            # F11 uses DDC/CI only as a temporary standby/wake toggle for {secondaryTarget}.
-            # While temporary standby is active, the same hotkey again or any later keyboard/mouse input wakes the monitor and cancels handoff.
-            # After the configured idle period, DisplayLullaby wakes that monitor, waits briefly, then uses F9-style global monitor-off.
+            # F10 uses DDC/CI as a temporary standby/wake toggle for {primaryTarget}.
+            # F11 uses DDC/CI as a temporary standby/wake toggle for {secondaryTarget}.
+            # While temporary standby is active, the same hotkey again or any later keyboard/mouse input wakes the monitor.
+            # When F9 or Idle monitors off turns all monitors off while a display is in temporary standby, DisplayLullaby wakes it first, waits briefly, then sends global monitor-off.
             PowerMode={SerializePowerMode(settings.PowerMode)}
-            TemporaryStandbyIdleMinutes={settings.TemporaryStandbyIdleMinutes}
             TemporaryStandbyWakeDelaySeconds={settings.TemporaryStandbyWakeDelaySeconds}
             Hotkey={settings.GlobalOffHotkey.Trim()} global-off all
             Hotkey={settings.PrimaryStandbyHotkey.Trim()} temporary-standby {primaryTarget}
@@ -596,7 +581,6 @@ internal sealed class AppConfig
     public static AppConfig Parse(IEnumerable<string> lines)
     {
         var sleepMode = MonitorPowerMode.Standby;
-        var temporaryStandbyIdleMinutes = 15;
         var temporaryStandbyWakeDelaySeconds = 4;
         var idleDisplaysOff = IdleDisplayOffSettings.Default;
         var primaryStandbyMonitorId = string.Empty;
@@ -661,14 +645,8 @@ internal sealed class AppConfig
             else if (name.Equals("TemporaryStandbyIdleMinutes", StringComparison.OrdinalIgnoreCase) ||
                      name.Equals("DdcHandoffIdleMinutes", StringComparison.OrdinalIgnoreCase))
             {
-                if (TryParseIntSetting(value, 0, 1440, out var parsedMinutes))
-                {
-                    temporaryStandbyIdleMinutes = parsedMinutes;
-                }
-                else
-                {
-                    warnings.Add($"Line {lineNumber}: TemporaryStandbyIdleMinutes must be between 0 and 1440.");
-                }
+                // Retired setting: IdleDisplaysOffMinutes is now the single idle timer.
+                // Ignored silently so existing config.ini files load cleanly without warnings.
             }
             else if (name.Equals("TemporaryStandbyWakeDelaySeconds", StringComparison.OrdinalIgnoreCase) ||
                      name.Equals("DdcWakeDelaySeconds", StringComparison.OrdinalIgnoreCase))
@@ -725,7 +703,6 @@ internal sealed class AppConfig
         AddDuplicateHotkeyWarnings(hotkeys, warnings);
         return new AppConfig(
             sleepMode,
-            temporaryStandbyIdleMinutes,
             temporaryStandbyWakeDelaySeconds,
             idleDisplaysOff,
             hotkeys,

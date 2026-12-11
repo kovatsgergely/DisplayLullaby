@@ -21,7 +21,7 @@ internal sealed class HelpPopupWindow
     private const int MinWidthDips = 330;
     private const int MaxWidthDips = 640;
     internal const string DescriptionText =
-        "F9 sends every monitor to Windows standby. F10 and F11 use DDC/CI to put one selected external display in temporary standby. Because DDC/CI can become unreliable after long standby periods, DisplayLullaby hands off to Windows standby after inactivity.";
+        "Click a shortcut or press its key. F9 turns all monitors off via Windows. F10 and F11 put one external display in temporary DDC/CI standby until input, and hand off cleanly to Windows standby on F9 or Idle monitors off.";
     private readonly Action<TrayAction, string> _executeCommand;
     private AvaloniaHelpPopupWindow? _window;
     private int _isVisible;

@@ -82,9 +82,8 @@ internal sealed class SettingsWindow
 internal sealed class AvaloniaSettingsWindow : Window
 {
     private const string DdcModeTooltip = "DDC/CI command, monitor support varies.";
-    private const string IdleTooltip = "No keyboard or mouse input for this long after temporary standby.";
-    private const string WakeDelayTooltip = "Wait this long after waking the monitor, then send Windows global standby.";
-    private const string IdleOffTooltip = "Turn all monitors off with the Windows monitor-off command after this long without keyboard or mouse input. Skipped while video, a presentation, or a full-screen app keeps the display on. Any input wakes them.";
+    private const string WakeDelayTooltip = "Wait this long after waking a DDC-standby display before turning all monitors off (on F9 or Idle monitors off).";
+    private const string IdleOffTooltip = "Turn all monitors off with the Windows monitor-off command after this long without keyboard or mouse input. If a display is in temporary DDC standby, wakes it first and hands off cleanly. Skipped while video, a presentation, or a full-screen app keeps the display on. Any input wakes them.";
     private const string StartupTooltip = "Launch DisplayLullaby automatically after you sign in to Windows.";
 
     private readonly Action _onSaved;
@@ -100,7 +99,6 @@ internal sealed class AvaloniaSettingsWindow : Window
     private readonly ComboBox _primaryTargetCombo;
     private readonly ComboBox _secondaryTargetCombo;
     private readonly ComboBox _powerModeCombo;
-    private readonly TextBox _idleMinutesTextBox;
     private readonly TextBox _wakeDelayTextBox;
     private readonly CheckBox _startupCheckBox;
     private readonly CheckBox _idleOffCheckBox;
@@ -172,7 +170,6 @@ internal sealed class AvaloniaSettingsWindow : Window
         _secondaryTargetCombo = TargetCombo(targetOptions, settings.SecondaryStandbyTarget);
         _powerModeCombo = Combo(["Standby", "Suspend", "PowerOff", "SoftOff"], SerializePowerMode(settings.PowerMode));
 
-        _idleMinutesTextBox = NumberBox(settings.TemporaryStandbyIdleMinutes.ToString(), 52);
         _wakeDelayTextBox = NumberBox(settings.TemporaryStandbyWakeDelaySeconds.ToString(), 52);
         _startupCheckBox = StartupCheckBox();
         _idleOffCheckBox = IdleOffCheckBox(settings.IdleDisplaysOffEnabled);
@@ -265,7 +262,7 @@ internal sealed class AvaloniaSettingsWindow : Window
         });
         text.Children.Add(new TextBlock
         {
-            Text = "Hotkeys, standby handoff, and display targets",
+            Text = "Hotkeys, standby behavior, and display targets",
             FontSize = 12,
             Foreground = Palette.SecondaryText
         });
@@ -330,20 +327,12 @@ internal sealed class AvaloniaSettingsWindow : Window
                 new ColumnDefinition(1, GridUnitType.Star),
                 new ColumnDefinition(GridLength.Auto)
             },
-            ColumnSpacing = 6,
-            RowSpacing = 7,
-            RowDefinitions =
-            {
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto)
-            }
+            ColumnSpacing = 6
         };
 
         AddCell(grid, Label("DDC mode", DdcModeTooltip), 0, 0);
         AddCell(grid, WithTooltip(_powerModeCombo, DdcModeTooltip), 0, 1);
-        AddCell(grid, Label("Idle", IdleTooltip), 1, 0);
-        AddCell(grid, ValueWithUnit(WithTooltip(_idleMinutesTextBox, IdleTooltip), "min"), 1, 1);
-        AddCell(grid, WakeDelayGroup(), 1, 3);
+        AddCell(grid, WakeDelayGroup(), 0, 3);
 
         return Card("Standby behavior", grid);
     }
@@ -910,12 +899,6 @@ internal sealed class AvaloniaSettingsWindow : Window
         settings = _settings;
         warning = string.Empty;
 
-        if (!int.TryParse((_idleMinutesTextBox.Text ?? string.Empty).Trim(), out var idleMinutes))
-        {
-            warning = "Idle handoff minutes must be a number.";
-            return false;
-        }
-
         if (!int.TryParse((_wakeDelayTextBox.Text ?? string.Empty).Trim(), out var wakeDelaySeconds))
         {
             warning = "Wake delay seconds must be a number.";
@@ -941,7 +924,6 @@ internal sealed class AvaloniaSettingsWindow : Window
             PrimaryStandbyMonitorId = primaryMonitorId,
             SecondaryStandbyMonitorId = secondaryMonitorId,
             PowerMode = powerMode,
-            TemporaryStandbyIdleMinutes = idleMinutes,
             TemporaryStandbyWakeDelaySeconds = wakeDelaySeconds,
             IdleDisplaysOffEnabled = _idleOffCheckBox.IsChecked == true,
             IdleDisplaysOffMinutes = idleOffMinutes

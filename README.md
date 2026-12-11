@@ -49,17 +49,18 @@ F11    temporary DDC/CI standby for DISPLAY2 until input
 The Settings window has these sections:
 
 - **Hotkeys**: capture a key and pick the target display for each command.
-- **Standby behavior**: the DDC mode (Standby, Suspend, PowerOff or SoftOff), the idle handoff (15 minutes by default) and the wake delay (4 seconds by default).
+- **Standby behavior**: the DDC mode (Standby, Suspend, PowerOff or SoftOff) and the wake delay (4 seconds by default) used when handing off from temporary standby to Windows global standby.
 - **Idle monitors off**: see below.
 - **Detected displays**: the DDC/CI monitors found.
 - **Windows startup**: "Start DisplayLullaby when I sign in to Windows".
 
 It also has Test primary, Test secondary and All off buttons. Changes are saved and applied immediately.
 
-A temporary standby wakes on the same hotkey, any other key press, or mouse movement. DDC/CI can become unreliable after a long standby, so after the idle handoff period without input DisplayLullaby wakes that monitor, waits for the wake delay, then turns all monitors off the Windows way. Set `TemporaryStandbyIdleMinutes=0` to disable the handoff.
+A temporary standby wakes on the same hotkey, any other key press, or mouse movement. You can also click any shortcut card directly inside the tray Help popup. When **F9** or **Idle monitors off** turns all monitors off while a display is in temporary DDC standby, DisplayLullaby wakes that monitor first, waits for the wake delay, then turns all monitors off the Windows way so the display does not get stuck in long DDC standby.
+
 ## Idle monitors off
 
-Settings has an **Idle monitors off** option (off by default, 10 minutes by default, 1-1440 minutes). When it is on, DisplayLullaby turns all monitors off after that many minutes without keyboard or mouse input, using the same Windows global monitor-off command as F9 (`WM_SYSCOMMAND / SC_MONITORPOWER`, the signal Windows' own display timeout uses). Any input wakes the monitors.
+Settings has an **Idle monitors off** option (off by default, 10 minutes by default, 1-1440 minutes). When it is on, DisplayLullaby turns all monitors off after that many minutes without keyboard or mouse input, using the same Windows global monitor-off command as F9 (`WM_SYSCOMMAND / SC_MONITORPOWER`, the signal Windows' own display timeout uses). If one monitor is currently in temporary DDC standby, DisplayLullaby wakes it cleanly before turning all monitors off. Any input wakes the monitors.
 
 It fires once per idle period and is skipped while something keeps the display on: a system-wide display-required power request (video playback and similar), a full-screen Direct3D app, presentation mode, or another full-screen "busy" state. After such a blocker ends, the full wait starts again. It does not lock the PC or change the Windows display-off timeout. The config file keys are `IdleDisplaysOffEnabled=true|false` and `IdleDisplaysOffMinutes=<minutes>`.
 
