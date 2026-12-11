@@ -19,9 +19,7 @@ internal sealed unsafe class TrayApplication
     private const int MenuExit = 3001;
     private const uint WmRunQueuedAction = NativeMethods.WmApp + 2;
     private const uint TemporaryStandbyTimerIntervalMs = 500;
-    private const int TemporaryStandbyInputGraceMs = 1200;
     private static readonly nuint TemporaryStandbyTimerId = 1;
-    private static readonly nuint TemporaryStandbyWakeDelayTimerId = 2;
     private const uint IdleDisplayOffPollIntervalMs = 5000;
     private static readonly nuint IdleDisplayOffTimerId = 3;
 
@@ -31,15 +29,18 @@ internal sealed unsafe class TrayApplication
     private readonly Queue<Action> _queuedActions = new();
     private readonly Dictionary<int, HotkeyBinding> _registeredHotkeys = new();
     private readonly Dictionary<string, bool> _targetSleepState = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long Id, CancellationTokenSource Cts)> _activeWakes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TemporaryStandbyCoordinator _standbyCoordinator = new();
     private readonly string _className = "DisplayLullabyTrayWindow";
+    private long _nextWakeId;
     private HelpPopupWindow? _helpPopup;
     private SettingsWindow? _settingsWindow;
     private DateTime _lastHelpToggleUtc = DateTime.MinValue;
     private IntPtr _hwnd;
+    private IntPtr _consoleDisplayPowerNotifyHandle;
     private AppConfig _config = AppConfig.Parse(Array.Empty<string>());
-    private TemporaryStandbyState? _temporaryStandby;
     private bool _temporaryStandbyTimerRunning;
-    private bool _temporaryStandbyWakeDelayTimerRunning;
+    private bool _shuttingDown;
     private SessionRestoreController? _sessionRestore;
     private SessionSettingsWindow? _sessionSettingsWindow;
     private readonly IdleDisplayOffTracker _idleDisplayOff = new();
@@ -61,6 +62,7 @@ internal sealed unsafe class TrayApplication
     {
         _config = AppConfig.LoadOrCreate();
         CreateHiddenWindow();
+        RegisterConsoleDisplayStateNotification();
         RegisterShutdownSnapshotPriority();
         AddTrayIcon("DisplayLullaby");
         RegisterConfiguredHotkeys(showWarnings: true);
@@ -73,10 +75,12 @@ internal sealed unsafe class TrayApplication
             NativeMethods.DispatchMessage(ref message);
         }
 
+        _shuttingDown = true;
+        CancelActiveWake("all");
+        UnregisterConsoleDisplayStateNotification();
         ReleaseShutdownSnapshotPriority();
         UnregisterConfiguredHotkeys();
         StopTemporaryStandbyTimer();
-        StopTemporaryStandbyWakeDelayTimer();
         _sessionRestore?.Dispose();
         StopIdleDisplayOffTimer();
         _settingsWindow?.Close();
@@ -238,8 +242,25 @@ internal sealed unsafe class TrayApplication
     {
         if (action == TrayAction.GlobalOff)
         {
-            ClearTemporaryStandby();
+            var globalOff = _standbyCoordinator.RequestGlobalOff(
+                DateTime.UtcNow,
+                TryGetLastInputTick(out var lastInputTick) ? lastInputTick : null,
+                _config.TemporaryStandbyWakeDelaySeconds);
+
+            if (globalOff.Kind == GlobalOffActionKind.StartHandoffWake)
+            {
+                _helpPopup?.Hide();
+                _targetSleepState[globalOff.Target] = false;
+                ShowBalloon(
+                    "DisplayLullaby",
+                    $"Waking {globalOff.Target} from DDC standby before turning all monitors off.");
+                StartBackgroundWake(globalOff.Target, WakeContext.Handoff);
+                SyncTemporaryStandbyTimer();
+                return;
+            }
+
             SendAllMonitorsOff("Could not turn monitors off");
+            SyncTemporaryStandbyTimer();
             return;
         }
 
@@ -256,50 +277,74 @@ internal sealed unsafe class TrayApplication
             _ => _config.SleepMode
         };
 
-        if (!MonitorController.TryApplyPowerMode(target, mode))
+        if (mode == MonitorPowerMode.On)
         {
-            ShowBalloon("DisplayLullaby", $"Could not {action.ToString().ToLowerInvariant()} monitor '{target}'. Run DisplayLullaby list to inspect DDC/CI.");
+            _standbyCoordinator.OnManualWakeStarted(target);
+            _targetSleepState[target] = false;
+            StartBackgroundWake(target, WakeContext.Manual);
+            SyncTemporaryStandbyTimer();
             return;
         }
 
-        _targetSleepState[target] = mode != MonitorPowerMode.On;
-        if (mode == MonitorPowerMode.On && TemporaryStandbyMatches(target))
+        CancelActiveWake(target);
+        _standbyCoordinator.OnManualSleep(target);
+
+        if (!MonitorController.TryApplyPowerMode(target, mode))
         {
-            ClearTemporaryStandby();
+            ShowBalloon("DisplayLullaby", $"Could not {action.ToString().ToLowerInvariant()} monitor '{target}'. Run DisplayLullaby list to inspect DDC/CI.");
+            SyncTemporaryStandbyTimer();
+            return;
         }
+
+        _targetSleepState[target] = true;
+        SyncTemporaryStandbyTimer();
     }
 
     private void ExecuteTemporaryStandby(string target)
     {
         _helpPopup?.Hide();
-        if (_temporaryStandby is { } standby && TemporaryStandbyMatches(target))
+        if (_standbyCoordinator.MatchesActiveStandby(target))
         {
-            WakeTemporaryStandbyFromInput(standby);
+            var activeTarget = _standbyCoordinator.ActiveStandbyTarget ?? target;
+            _standbyCoordinator.OnManualWakeStarted(activeTarget);
+            _targetSleepState[activeTarget] = false;
+            StartBackgroundWake(activeTarget, WakeContext.FromInput);
+            SyncTemporaryStandbyTimer();
             return;
         }
 
-        if (_temporaryStandby is { } otherStandby)
+        if (_standbyCoordinator.ActiveStandbyTarget is { } otherTarget)
         {
-            WakeTemporaryStandbyFromInput(otherStandby);
+            _standbyCoordinator.OnManualWakeStarted(otherTarget);
+            _targetSleepState[otherTarget] = false;
+            StartBackgroundWake(otherTarget, WakeContext.FromInput);
         }
 
-        if (MonitorController.ChooseToggleMode(target, MonitorPowerMode.Standby) == MonitorPowerMode.On)
+        var sleepMode = _config.SleepMode;
+        CancelActiveWake(target);
+
+        if (MonitorController.ChooseToggleMode(target, sleepMode) == MonitorPowerMode.On)
         {
-            ClearTemporaryStandby();
-            MonitorController.TryApplyPowerMode(target, MonitorPowerMode.On);
+            _standbyCoordinator.OnManualWakeStarted(target);
             _targetSleepState[target] = false;
+            StartBackgroundWake(target, WakeContext.Manual);
+            SyncTemporaryStandbyTimer();
             return;
         }
 
-        if (!MonitorController.TryApplyPowerMode(target, MonitorPowerMode.Standby))
+        if (!MonitorController.TryApplyPowerMode(target, sleepMode))
         {
             ShowBalloon("DisplayLullaby", $"Could not temporarily standby monitor '{target}'. Run DisplayLullaby list to inspect DDC/CI.");
+            SyncTemporaryStandbyTimer();
             return;
         }
 
         _targetSleepState[target] = true;
-        _temporaryStandby = new TemporaryStandbyState(target, DateTime.UtcNow, TryGetLastInputTick(out var lastInputTick) ? lastInputTick : 0);
-        StartTemporaryStandbyTimer();
+        _standbyCoordinator.BeginTemporaryStandby(
+            target,
+            DateTime.UtcNow,
+            TryGetLastInputTick(out var lastInputTick) ? lastInputTick : null);
+        SyncTemporaryStandbyTimer();
 
         if (_config.TemporaryStandbyIdleMinutes > 0)
         {
@@ -675,10 +720,234 @@ internal sealed unsafe class TrayApplication
         }
     }
 
+    private void RegisterConsoleDisplayStateNotification()
+    {
+        if (_hwnd == IntPtr.Zero || _consoleDisplayPowerNotifyHandle != IntPtr.Zero)
+        {
+            return;
+        }
+
+        var guid = NativeMethods.GuidConsoleDisplayState;
+        _consoleDisplayPowerNotifyHandle = NativeMethods.RegisterPowerSettingNotification(
+            _hwnd,
+            ref guid,
+            NativeMethods.DeviceNotifyWindowHandle);
+    }
+
+    private void UnregisterConsoleDisplayStateNotification()
+    {
+        if (_consoleDisplayPowerNotifyHandle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        NativeMethods.UnregisterPowerSettingNotification(_consoleDisplayPowerNotifyHandle);
+        _consoleDisplayPowerNotifyHandle = IntPtr.Zero;
+    }
+
+    private void HandlePowerBroadcast(nuint wParam, nint lParam)
+    {
+        if (wParam == NativeMethods.PbtPowerSettingChange && lParam != 0)
+        {
+            var setting = (NativeMethods.PowerBroadcastSetting*)lParam;
+            if (setting->PowerSetting == NativeMethods.GuidConsoleDisplayState && setting->DataLength >= sizeof(uint))
+            {
+                var displayState = *(uint*)&setting->Data;
+                var displayOn = displayState != NativeMethods.PowerMonitorOff;
+                var action = _standbyCoordinator.OnConsoleDisplayStateChanged(displayOn, DateTime.UtcNow);
+                if (action.Kind == ConsolePowerActionKind.WakeTargetNow)
+                {
+                    _targetSleepState[action.Target] = false;
+                    StartBackgroundWake(action.Target, WakeContext.Recovery);
+                }
+
+                SyncTemporaryStandbyTimer();
+            }
+
+            return;
+        }
+
+        if (wParam == NativeMethods.PbtApmResumeSuspend || wParam == NativeMethods.PbtApmResumeAutomatic)
+        {
+            var action = _standbyCoordinator.OnSystemResume(DateTime.UtcNow);
+            if (action.Kind == ConsolePowerActionKind.WakeTargetNow)
+            {
+                _targetSleepState[action.Target] = false;
+                StartBackgroundWake(action.Target, WakeContext.Recovery);
+            }
+
+            SyncTemporaryStandbyTimer();
+        }
+    }
+
+    private void CancelActiveWake(string target)
+    {
+        if (target.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var entry in _activeWakes.Values)
+            {
+                entry.Cts.Cancel();
+            }
+
+            _activeWakes.Clear();
+            return;
+        }
+
+        if (_activeWakes.Remove(target, out var existing))
+        {
+            existing.Cts.Cancel();
+        }
+
+        if (_activeWakes.Remove("all", out var allEntry))
+        {
+            allEntry.Cts.Cancel();
+        }
+    }
+
+    private void StartBackgroundWake(string target, WakeContext context)
+    {
+        if (_shuttingDown)
+        {
+            return;
+        }
+
+        CancelActiveWake(target);
+        var wakeId = ++_nextWakeId;
+        var cts = new CancellationTokenSource();
+        _activeWakes[target] = (wakeId, cts);
+        var token = cts.Token;
+
+        _ = Task.Run(() =>
+        {
+            var outcome = WakeOutcome.Failed;
+            try
+            {
+                outcome = MonitorController.Wake(target, token);
+            }
+            catch
+            {
+                outcome = WakeOutcome.Failed;
+            }
+            finally
+            {
+                var cancelled = token.IsCancellationRequested;
+                cts.Dispose();
+                if (!cancelled)
+                {
+                    PostToMessageLoop(() => CompleteBackgroundWake(target, wakeId, context, outcome));
+                }
+            }
+        });
+    }
+
+    private void CompleteBackgroundWake(string target, long wakeId, WakeContext context, WakeOutcome outcome)
+    {
+        if (_shuttingDown)
+        {
+            return;
+        }
+
+        if (!_activeWakes.TryGetValue(target, out var current) || current.Id != wakeId)
+        {
+            return;
+        }
+
+        _activeWakes.Remove(target);
+
+        switch (context)
+        {
+            case WakeContext.FromInput:
+                _targetSleepState[target] = false;
+                _standbyCoordinator.OnWakeFinished(
+                    target,
+                    outcome,
+                    scheduleFollowUpIfUnverified: outcome == WakeOutcome.Failed,
+                    DateTime.UtcNow);
+                break;
+
+            case WakeContext.Recovery:
+                _targetSleepState[target] = false;
+                _standbyCoordinator.OnWakeFinished(
+                    target,
+                    outcome,
+                    scheduleFollowUpIfUnverified: false,
+                    DateTime.UtcNow);
+                break;
+
+            case WakeContext.FollowUp:
+                _targetSleepState[target] = false;
+                _standbyCoordinator.OnWakeFinished(
+                    target,
+                    outcome,
+                    scheduleFollowUpIfUnverified: false,
+                    DateTime.UtcNow);
+                break;
+
+            case WakeContext.Manual:
+                _standbyCoordinator.OnWakeFinished(
+                    target,
+                    outcome,
+                    scheduleFollowUpIfUnverified: outcome == WakeOutcome.Failed,
+                    DateTime.UtcNow);
+                if (MonitorPowerPolicy.IsSucceeded(outcome))
+                {
+                    _targetSleepState[target] = false;
+                }
+                else
+                {
+                    ShowBalloon("DisplayLullaby", $"Could not wake monitor '{target}'. Run DisplayLullaby list to inspect DDC/CI.");
+                }
+
+                break;
+
+            case WakeContext.Handoff:
+                _targetSleepState[target] = false;
+                var handoffStillActive = _standbyCoordinator.HasActiveHandoff;
+                var sendNow = _standbyCoordinator.CompleteHandoffWake(
+                    target,
+                    outcome,
+                    DateTime.UtcNow,
+                    TryGetLastInputTick(out var lastInputTick) ? lastInputTick : null);
+
+                if (sendNow)
+                {
+                    SendGlobalPowerOffAfterTemporaryStandby();
+                }
+                else if (!handoffStillActive && outcome == WakeOutcome.Failed)
+                {
+                    // User already cancelled the handoff by returning; keep retrying the wake.
+                    _standbyCoordinator.OnWakeFinished(
+                        target,
+                        outcome,
+                        scheduleFollowUpIfUnverified: true,
+                        DateTime.UtcNow);
+                }
+
+                break;
+        }
+
+        SyncTemporaryStandbyTimer();
+    }
+
+    private void SyncTemporaryStandbyTimer()
+    {
+        if (_standbyCoordinator.NeedsPolling)
+        {
+            StartTemporaryStandbyTimer();
+        }
+        else
+        {
+            StopTemporaryStandbyTimer();
+        }
+    }
+
     private void StartTemporaryStandbyTimer()
     {
-        StopTemporaryStandbyWakeDelayTimer();
-        StopTemporaryStandbyTimer();
+        if (_temporaryStandbyTimerRunning)
+        {
+            return;
+        }
+
         if (NativeMethods.SetTimer(_hwnd, TemporaryStandbyTimerId, TemporaryStandbyTimerIntervalMs, IntPtr.Zero) == 0)
         {
             ShowBalloon("DisplayLullaby", $"Could not start temporary standby handoff timer: {NativeMethods.LastErrorMessage()}");
@@ -686,20 +955,6 @@ internal sealed unsafe class TrayApplication
         }
 
         _temporaryStandbyTimerRunning = true;
-    }
-
-    private void StartTemporaryStandbyWakeDelayTimer()
-    {
-        StopTemporaryStandbyWakeDelayTimer();
-        var delayMilliseconds = (uint)Math.Max(1, _config.TemporaryStandbyWakeDelaySeconds * 1000);
-        if (NativeMethods.SetTimer(_hwnd, TemporaryStandbyWakeDelayTimerId, delayMilliseconds, IntPtr.Zero) == 0)
-        {
-            ShowBalloon("DisplayLullaby", $"Could not start wake delay timer: {NativeMethods.LastErrorMessage()}");
-            SendGlobalPowerOffAfterTemporaryStandby();
-            return;
-        }
-
-        _temporaryStandbyWakeDelayTimerRunning = true;
     }
 
     private void StopTemporaryStandbyTimer()
@@ -713,78 +968,45 @@ internal sealed unsafe class TrayApplication
         _temporaryStandbyTimerRunning = false;
     }
 
-    private void StopTemporaryStandbyWakeDelayTimer()
+    private void PollTemporaryStandby()
     {
-        if (!_temporaryStandbyWakeDelayTimerRunning)
+        var hasInput = TryGetLastInputTick(out var lastInputTick);
+        var hasIdle = TryGetIdleTime(out var idleTime);
+
+        var action = _standbyCoordinator.Poll(
+            DateTime.UtcNow,
+            hasInput ? lastInputTick : null,
+            hasIdle ? idleTime : null,
+            _config.TemporaryStandbyIdleMinutes,
+            _config.TemporaryStandbyWakeDelaySeconds);
+
+        switch (action.Kind)
         {
-            return;
+            case StandbyPollActionKind.WakeFromInput:
+                _targetSleepState[action.Target] = false;
+                StartBackgroundWake(
+                    action.Target,
+                    action.ScheduleFollowUp ? WakeContext.Recovery : WakeContext.FromInput);
+                break;
+
+            case StandbyPollActionKind.StartIdleHandoffWake:
+                _targetSleepState[action.Target] = false;
+                StartBackgroundWake(action.Target, WakeContext.Handoff);
+                break;
+
+            case StandbyPollActionKind.SendGlobalPowerOff:
+                SendGlobalPowerOffAfterTemporaryStandby();
+                break;
+
+            case StandbyPollActionKind.CancelHandoffDelay:
+                break;
+
+            case StandbyPollActionKind.RunWakeFollowUp:
+                StartBackgroundWake(action.Target, WakeContext.FollowUp);
+                break;
         }
 
-        NativeMethods.KillTimer(_hwnd, TemporaryStandbyWakeDelayTimerId);
-        _temporaryStandbyWakeDelayTimerRunning = false;
-    }
-
-    private void ClearTemporaryStandby()
-    {
-        _temporaryStandby = null;
-        StopTemporaryStandbyTimer();
-        StopTemporaryStandbyWakeDelayTimer();
-    }
-
-    private void CheckTemporaryStandbyHandoff()
-    {
-        if (_temporaryStandby is not { } standby)
-        {
-            StopTemporaryStandbyTimer();
-            return;
-        }
-
-        var elapsedSinceStart = DateTime.UtcNow - standby.StartedUtc;
-        if (elapsedSinceStart.TotalMilliseconds < TemporaryStandbyInputGraceMs)
-        {
-            if (TryGetLastInputTick(out var graceLastInputTick))
-            {
-                _temporaryStandby = standby with { LastInputTick = graceLastInputTick };
-            }
-
-            return;
-        }
-
-        if (TryGetLastInputTick(out var lastInputTick) && lastInputTick != standby.LastInputTick)
-        {
-            WakeTemporaryStandbyFromInput(standby);
-            return;
-        }
-
-        if (_config.TemporaryStandbyIdleMinutes <= 0 ||
-            !TryGetIdleTime(out var idleTime) ||
-            idleTime < TimeSpan.FromMinutes(_config.TemporaryStandbyIdleMinutes))
-        {
-            return;
-        }
-
-        CompleteTemporaryStandbyHandoff(standby);
-    }
-
-    private void WakeTemporaryStandbyFromInput(TemporaryStandbyState standby)
-    {
-        ClearTemporaryStandby();
-        MonitorController.TryApplyPowerMode(standby.Target, MonitorPowerMode.On);
-        _targetSleepState[standby.Target] = false;
-    }
-
-    private void CompleteTemporaryStandbyHandoff(TemporaryStandbyState standby)
-    {
-        ClearTemporaryStandby();
-        MonitorController.TryApplyPowerMode(standby.Target, MonitorPowerMode.On);
-
-        if (_config.TemporaryStandbyWakeDelaySeconds > 0)
-        {
-            StartTemporaryStandbyWakeDelayTimer();
-            return;
-        }
-
-        SendGlobalPowerOffAfterTemporaryStandby();
+        SyncTemporaryStandbyTimer();
     }
 
     private void SendGlobalPowerOffAfterTemporaryStandby()
@@ -845,20 +1067,24 @@ internal sealed unsafe class TrayApplication
             return;
         }
 
-        // Deliberately does not clear an active temporary standby: if the user comes back, its input
-        // detection still wakes the DDC/CI monitor that F10/F11 put into standby.
-        SendAllMonitorsOff("Could not turn monitors off after idle");
-    }
+        var idleOff = _standbyCoordinator.OnIdleDisplayOffTriggered(
+            DateTime.UtcNow,
+            TryGetLastInputTick(out var lastInputTick) ? lastInputTick : null,
+            _config.TemporaryStandbyWakeDelaySeconds);
 
-    private bool TemporaryStandbyMatches(string target)
-    {
-        if (_temporaryStandby is not { } standby)
+        if (idleOff.Kind == GlobalOffActionKind.StartHandoffWake)
         {
-            return false;
+            if (idleOff.Target.Length > 0)
+            {
+                _targetSleepState[idleOff.Target] = false;
+                StartBackgroundWake(idleOff.Target, WakeContext.Handoff);
+                SyncTemporaryStandbyTimer();
+            }
+
+            return;
         }
 
-        return target.Equals("all", StringComparison.OrdinalIgnoreCase) ||
-               standby.Target.Equals(target, StringComparison.OrdinalIgnoreCase);
+        SendAllMonitorsOff("Could not turn monitors off after idle");
     }
 
     private static bool TryGetIdleTime(out TimeSpan idleTime)
@@ -953,14 +1179,7 @@ internal sealed unsafe class TrayApplication
 
                 if (wParam == TemporaryStandbyTimerId)
                 {
-                    CheckTemporaryStandbyHandoff();
-                    return 0;
-                }
-
-                if (wParam == TemporaryStandbyWakeDelayTimerId)
-                {
-                    StopTemporaryStandbyWakeDelayTimer();
-                    SendGlobalPowerOffAfterTemporaryStandby();
+                    PollTemporaryStandby();
                     return 0;
                 }
 
@@ -971,6 +1190,10 @@ internal sealed unsafe class TrayApplication
                 }
 
                 return 0;
+
+            case NativeMethods.WmPowerBroadcast:
+                HandlePowerBroadcast(wParam, lParam);
+                return 1;
 
             case NativeMethods.WmHotkey:
                 if (_registeredHotkeys.TryGetValue((int)wParam, out var hotkey))
@@ -989,9 +1212,11 @@ internal sealed unsafe class TrayApplication
                 return 0;
 
             case NativeMethods.WmDestroy:
+                _shuttingDown = true;
+                CancelActiveWake("all");
+                UnregisterConsoleDisplayStateNotification();
                 ReleaseShutdownSnapshotPriority();
                 StopTemporaryStandbyTimer();
-                StopTemporaryStandbyWakeDelayTimer();
                 StopIdleDisplayOffTimer();
                 NativeMethods.PostQuitMessage(0);
                 return 0;
@@ -1013,5 +1238,12 @@ internal sealed unsafe class TrayApplication
                ?? NativeMethods.DefWindowProc(hwnd, msg, wParam, lParam);
     }
 
-    private sealed record TemporaryStandbyState(string Target, DateTime StartedUtc, uint LastInputTick);
+    private enum WakeContext
+    {
+        FromInput,
+        Handoff,
+        Recovery,
+        FollowUp,
+        Manual
+    }
 }

@@ -38,6 +38,18 @@ internal static unsafe partial class NativeMethods
     public const uint WmRButtonUp = 0x0205;
     public const uint WmLButtonDblClk = 0x0203;
     public const uint WmDisplayChange = 0x007E;
+    public const uint WmPowerBroadcast = 0x0218;
+    public const nuint PbtApmResumeSuspend = 0x0007;
+    public const nuint PbtApmResumeAutomatic = 0x0012;
+    public const nuint PbtPowerSettingChange = 0x8013;
+    public const uint DeviceNotifyWindowHandle = 0;
+    public const uint PowerMonitorOff = 0;
+    public const uint PowerMonitorOn = 1;
+    public const uint PowerMonitorDim = 2;
+    public const int EnumCurrentSettings = -1;
+    public const uint CdsReset = 0x40000000;
+    public const int DispChangeSuccessful = 0;
+    public static readonly Guid GuidConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
     public const uint NinSelect = WmUser;
     public const uint NinKeySelect = WmUser + 1;
     public const uint ScMonitorPower = 0xF170;
@@ -168,6 +180,49 @@ internal static unsafe partial class NativeMethods
     {
         public IntPtr hPhysicalMonitor;
         public fixed ushort szPhysicalMonitorDescription[PhysicalMonitorDescriptionSize];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct DevMode
+    {
+        public fixed ushort dmDeviceName[CchDeviceName];
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        public fixed ushort dmFormName[CchDeviceName];
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PowerBroadcastSetting
+    {
+        public Guid PowerSetting;
+        public uint DataLength;
+        public byte Data;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -307,6 +362,20 @@ internal static unsafe partial class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr MonitorFromPoint(Point pt, uint dwFlags);
+
+    [DllImport("user32.dll", EntryPoint = "EnumDisplaySettingsW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DevMode lpDevMode);
+
+    [DllImport("user32.dll", EntryPoint = "ChangeDisplaySettingsExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DevMode lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnregisterPowerSettingNotification(IntPtr handle);
 
     [DllImport("dxva2.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
