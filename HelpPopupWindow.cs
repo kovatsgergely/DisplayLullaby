@@ -113,7 +113,8 @@ internal sealed class HelpPopupWindow
     {
         var displayRows = Math.Max(1, content.Displays.Count);
         var hotkeyRows = Math.Max(1, content.Hotkeys.Count);
-        return 100 + CalculateDescriptionHeight(widthDips) + (hotkeyRows * 40) + (displayRows * 32);
+        const int layoutBufferDips = 12;
+        return 100 + CalculateDescriptionHeight(widthDips) + (hotkeyRows * 40) + (displayRows * 32) + layoutBufferDips;
     }
 
     private static int CalculateDescriptionHeight(int widthDips)
@@ -316,7 +317,8 @@ internal sealed class AvaloniaHelpPopupWindow : Window
             ColumnDefinitions =
             {
                 new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Star)
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
             },
             RowDefinitions =
             {
@@ -359,6 +361,37 @@ internal sealed class AvaloniaHelpPopupWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 5, 0, 0)
         };
+        var closeButton = new Button
+        {
+            Content = new TextBlock
+            {
+                Text = "×",
+                FontSize = 21,
+                Foreground = Palette.MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, -3, 0, 0)
+            },
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTip.SetTip(closeButton, "Close");
+        closeButton.Click += (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(closeButton) is AvaloniaHelpPopupWindow window)
+            {
+                window.HidePopup();
+            }
+        };
 
         Grid.SetColumn(icon, 0);
         Grid.SetColumn(title, 1);
@@ -366,10 +399,12 @@ internal sealed class AvaloniaHelpPopupWindow : Window
         Grid.SetRow(subtitle, 1);
         Grid.SetColumn(description, 1);
         Grid.SetRow(description, 2);
+        Grid.SetColumn(closeButton, 2);
         grid.Children.Add(icon);
         grid.Children.Add(title);
         grid.Children.Add(subtitle);
         grid.Children.Add(description);
+        grid.Children.Add(closeButton);
         return grid;
     }
 
