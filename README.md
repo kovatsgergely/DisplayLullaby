@@ -48,15 +48,18 @@ F11    temporary DDC/CI standby for DISPLAY2 until input
 
 The Settings window has these sections:
 
-- **Hotkeys**: capture a key and pick the target display for each command.
-- **Standby behavior**: the DDC mode (Standby, Suspend, PowerOff or SoftOff) and the wake delay (4 seconds by default) used when handing off from temporary standby to Windows global standby.
+- **Hotkeys**: capture a key, choose **Blackout (OLED)** or **DDC/CI standby** per display, and pick the target display for each command.
+- **Standby behavior**: the DDC mode (Standby, Suspend, PowerOff or SoftOff) and the wake delay (4 seconds by default) used when handing off from temporary DDC standby to Windows global standby.
 - **Idle monitors off**: see below.
 - **Detected displays**: the DDC/CI monitors found.
 - **Windows startup**: "Start DisplayLullaby when I sign in to Windows".
 
 It also has Test primary, Test secondary and All off buttons. Changes are saved and applied immediately.
 
-A temporary standby wakes on the same hotkey, any other key press, or mouse movement. You can also click any shortcut card directly inside the tray Help popup. When **F9** or **Idle monitors off** turns all monitors off while a display is in temporary DDC standby, DisplayLullaby wakes that monitor first, waits for the wake delay, then turns all monitors off the Windows way so the display does not get stuck in long DDC standby.
+- **Blackout (OLED)** (`blackout` in `config.ini`): covers that monitor in a pure `#000000` borderless overlay (turning OLED pixels completely off with instant wake and zero DDC/CI risk) while you keep working on another monitor. Press the hotkey again, click the black screen, or press `Esc` (if focused) to wake it. Blackout overlays clear automatically when Windows powers off all displays (`F9` or **Idle monitors off**).
+- **DDC/CI standby** (`temporary-standby` in `config.ini`): puts one display into hardware standby until the same hotkey, any key press, or mouse movement. When **F9** or **Idle monitors off** turns all monitors off while a display is in temporary DDC standby, DisplayLullaby wakes that monitor first, waits for the wake delay, then turns all monitors off the Windows way so the display does not get stuck in long DDC standby.
+
+You can also click any shortcut card directly inside the tray Help popup.
 
 ## Idle monitors off
 

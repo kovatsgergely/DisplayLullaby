@@ -21,7 +21,7 @@ internal sealed class HelpPopupWindow
     private const int MinWidthDips = 330;
     private const int MaxWidthDips = 640;
     internal const string DescriptionText =
-        "Click a shortcut or press its key. F9 turns all monitors off via Windows. F10 and F11 put one external display in temporary DDC/CI standby until input, and hand off cleanly to Windows standby on F9 or Idle monitors off.";
+        "Click a shortcut or press its key. F9 turns all monitors off via Windows. F10 and F11 toggle pure-black OLED blackout or temporary DDC/CI standby per display (configure each monitor in Settings).";
     private readonly Action<TrayAction, string> _executeCommand;
     private AvaloniaHelpPopupWindow? _window;
     private int _isVisible;

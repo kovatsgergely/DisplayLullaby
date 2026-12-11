@@ -158,6 +158,84 @@ internal static unsafe class MonitorController
         }
     }
 
+    public static IReadOnlyList<(string DeviceName, NativeMethods.Rect Bounds)> GetLogicalMonitorBounds()
+    {
+        var logicalMonitors = new List<IntPtr>();
+        var handle = GCHandle.Alloc(logicalMonitors);
+
+        try
+        {
+            NativeMethods.MonitorEnumProc callback = EnumerateLogicalMonitor;
+            if (!NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, GCHandle.ToIntPtr(handle)))
+            {
+                return Array.Empty<(string, NativeMethods.Rect)>();
+            }
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        var results = new List<(string DeviceName, NativeMethods.Rect Bounds)>(logicalMonitors.Count);
+        foreach (var logicalMonitor in logicalMonitors)
+        {
+            var info = new NativeMethods.MonitorInfoEx
+            {
+                cbSize = (uint)sizeof(NativeMethods.MonitorInfoEx)
+            };
+
+            if (!NativeMethods.GetMonitorInfo(logicalMonitor, ref info))
+            {
+                continue;
+            }
+
+            var deviceName = TrimDeviceName(NativeMethods.ReadFixedString(info.szDevice, NativeMethods.CchDeviceName));
+            if (deviceName.Length > 0)
+            {
+                results.Add((deviceName, info.rcMonitor));
+            }
+        }
+
+        return results;
+    }
+
+    public static bool TryGetMonitorBounds(string targetText, out string resolvedDeviceName, out NativeMethods.Rect bounds)
+    {
+        var trimmed = TrimDeviceName(targetText.Trim());
+        var logicalBounds = GetLogicalMonitorBounds();
+
+        foreach (var monitor in logicalBounds)
+        {
+            if (monitor.DeviceName.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                resolvedDeviceName = monitor.DeviceName;
+                bounds = monitor.Bounds;
+                return true;
+            }
+        }
+
+        // Fall back to DDC description / numeric ID match if targetText isn't a DISPLAYn token.
+        try
+        {
+            using var session = OpenSession();
+            var match = ResolveTargets(session.Targets, targetText).FirstOrDefault();
+            if (match is not null)
+            {
+                resolvedDeviceName = TrimDeviceName(match.DeviceName);
+                bounds = match.Bounds;
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignore DDC errors when resolving logical bounds.
+        }
+
+        resolvedDeviceName = string.Empty;
+        bounds = default;
+        return false;
+    }
+
     public static bool TryGetRoleDisplayName(bool primary, out string displayName)
     {
         displayName = string.Empty;

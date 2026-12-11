@@ -37,6 +37,10 @@ internal static unsafe partial class NativeMethods
     public const uint WmRButtonDown = 0x0204;
     public const uint WmRButtonUp = 0x0205;
     public const uint WmLButtonDblClk = 0x0203;
+    public const uint WmMButtonDown = 0x0207;
+    public const uint WmSetCursor = 0x0020;
+    public const uint WmMouseActivate = 0x0021;
+    public const nint MaNoActivate = 3;
     public const uint WmDisplayChange = 0x007E;
     public const uint WmPowerBroadcast = 0x0218;
     public const nuint PbtApmResumeSuspend = 0x0007;
@@ -89,6 +93,8 @@ internal static unsafe partial class NativeMethods
     public const uint WsExClientEdge = 0x00000200;
     public const uint WsExToolWindow = 0x00000080;
     public const uint WsExTopMost = 0x00000008;
+    public const uint WsExNoActivate = 0x08000000;
+    public const uint SwpNoActivate = 0x0010;
     public const uint SwpShowWindow = 0x00000040;
     public const uint DtLeft = 0x00000000;
     public const uint DtCenter = 0x00000001;
@@ -98,6 +104,7 @@ internal static unsafe partial class NativeMethods
     public const uint DtEndEllipsis = 0x00008000;
     public const int Transparent = 1;
     public const int WhiteBrush = 0;
+    public const int BlackBrush = 4;
     public const int NullBrush = 5;
     public const int PsSolid = 0;
     public const int DefaultCharset = 1;
@@ -592,6 +599,9 @@ internal static unsafe partial class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetCursor(IntPtr hCursor);
 
     [DllImport("user32.dll")]
     public static extern short GetKeyState(int nVirtKey);

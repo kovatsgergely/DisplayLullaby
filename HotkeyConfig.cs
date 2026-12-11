@@ -6,7 +6,14 @@ internal enum TrayAction
     Wake,
     Toggle,
     GlobalOff,
-    TemporaryStandby
+    TemporaryStandby,
+    Blackout
+}
+
+internal enum DisplayStandbyMethod
+{
+    DdcStandby,
+    Blackout
 }
 
 internal sealed record HotkeyBinding(
@@ -28,7 +35,9 @@ internal sealed record AppSettings(
     bool IdleDisplaysOffEnabled,
     int IdleDisplaysOffMinutes,
     string PrimaryStandbyMonitorId = "",
-    string SecondaryStandbyMonitorId = "");
+    string SecondaryStandbyMonitorId = "",
+    DisplayStandbyMethod PrimaryStandbyMethod = DisplayStandbyMethod.DdcStandby,
+    DisplayStandbyMethod SecondaryStandbyMethod = DisplayStandbyMethod.DdcStandby);
 
 internal sealed class AppConfig
 {
@@ -43,7 +52,7 @@ internal sealed class AppConfig
         # Standby is the default because more monitors can wake from it.
         PowerMode=Standby
 
-        # Format: Hotkey=<keys> <global-off|sleep|wake|toggle|temporary-standby> <target>
+        # Format: Hotkey=<keys> <global-off|sleep|wake|toggle|temporary-standby|blackout> <target>
         # global-off ignores target and turns all monitors off using Windows.
         Hotkey=F9 global-off all
 
@@ -127,6 +136,8 @@ internal sealed class AppConfig
 
         var primaryTarget = NormalizeRemovedRoleTarget(string.IsNullOrWhiteSpace(primary?.Target) ? "DISPLAY1" : primary.Target);
         var secondaryTarget = NormalizeRemovedRoleTarget(string.IsNullOrWhiteSpace(secondary?.Target) ? "DISPLAY2" : secondary.Target);
+        var primaryMethod = primary?.Action == TrayAction.Blackout ? DisplayStandbyMethod.Blackout : DisplayStandbyMethod.DdcStandby;
+        var secondaryMethod = secondary?.Action == TrayAction.Blackout ? DisplayStandbyMethod.Blackout : DisplayStandbyMethod.DdcStandby;
         var primaryMonitorId = PrimaryStandbyMonitorId;
         var secondaryMonitorId = SecondaryStandbyMonitorId;
 
@@ -166,7 +177,9 @@ internal sealed class AppConfig
             IdleDisplaysOff.Enabled,
             IdleDisplaysOff.WaitMinutes,
             primaryMonitorId,
-            secondaryMonitorId);
+            secondaryMonitorId,
+            primaryMethod,
+            secondaryMethod);
     }
 
     public IReadOnlyDictionary<int, string> ResolveHotkeyTargets(IReadOnlyList<ConnectedDisplay> connectedDisplays)
@@ -240,14 +253,14 @@ internal sealed class AppConfig
 
     private (HotkeyBinding? Primary, HotkeyBinding? Secondary) FindTemporaryStandbyHotkeys()
     {
-        var temporaryHotkeys = Hotkeys
-            .Where(static hotkey => hotkey.Action == TrayAction.TemporaryStandby)
+        var perDisplayHotkeys = Hotkeys
+            .Where(static hotkey => hotkey.Action is TrayAction.TemporaryStandby or TrayAction.Blackout)
             .ToArray();
 
-        var primary = temporaryHotkeys.FirstOrDefault(static hotkey => hotkey.Target.Equals("DISPLAY1", StringComparison.OrdinalIgnoreCase))
-                      ?? temporaryHotkeys.FirstOrDefault();
-        var secondary = temporaryHotkeys.FirstOrDefault(static hotkey => hotkey.Target.Equals("DISPLAY2", StringComparison.OrdinalIgnoreCase))
-                        ?? temporaryHotkeys.FirstOrDefault(hotkey => !ReferenceEquals(hotkey, primary));
+        var primary = perDisplayHotkeys.FirstOrDefault(static hotkey => hotkey.Target.Equals("DISPLAY1", StringComparison.OrdinalIgnoreCase))
+                      ?? perDisplayHotkeys.FirstOrDefault();
+        var secondary = perDisplayHotkeys.FirstOrDefault(static hotkey => hotkey.Target.Equals("DISPLAY2", StringComparison.OrdinalIgnoreCase))
+                        ?? perDisplayHotkeys.FirstOrDefault(hotkey => !ReferenceEquals(hotkey, primary));
         return (primary, secondary);
     }
 
@@ -494,6 +507,8 @@ internal sealed class AppConfig
     {
         var primaryTarget = NormalizeConfigToken(settings.PrimaryStandbyTarget, "DISPLAY1");
         var secondaryTarget = NormalizeConfigToken(settings.SecondaryStandbyTarget, "DISPLAY2");
+        var primaryAction = SerializeStandbyMethod(settings.PrimaryStandbyMethod);
+        var secondaryAction = SerializeStandbyMethod(settings.SecondaryStandbyMethod);
         var monitorIdLines = new List<string>(2);
         if (!string.IsNullOrWhiteSpace(settings.PrimaryStandbyMonitorId))
         {
@@ -513,15 +528,15 @@ internal sealed class AppConfig
             # DisplayLullaby tray configuration
             #
             # F9 uses the Windows global monitor-off command.
-            # F10 uses DDC/CI as a temporary standby/wake toggle for {primaryTarget}.
-            # F11 uses DDC/CI as a temporary standby/wake toggle for {secondaryTarget}.
-            # While temporary standby is active, the same hotkey again or any later keyboard/mouse input wakes the monitor.
-            # When F9 or Idle monitors off turns all monitors off while a display is in temporary standby, DisplayLullaby wakes it first, waits briefly, then sends global monitor-off.
+            # F10 uses {primaryAction} for {primaryTarget}.
+            # F11 uses {secondaryAction} for {secondaryTarget}.
+            # blackout covers one monitor in pure black (ideal for OLED) while you keep working on another monitor; press the hotkey again or click the black screen to wake.
+            # temporary-standby uses DDC/CI until keyboard/mouse input, and hands off cleanly on F9 or Idle monitors off.
             PowerMode={SerializePowerMode(settings.PowerMode)}
             TemporaryStandbyWakeDelaySeconds={settings.TemporaryStandbyWakeDelaySeconds}
             Hotkey={settings.GlobalOffHotkey.Trim()} global-off all
-            Hotkey={settings.PrimaryStandbyHotkey.Trim()} temporary-standby {primaryTarget}
-            Hotkey={settings.SecondaryStandbyHotkey.Trim()} temporary-standby {secondaryTarget}{monitorIdSection}
+            Hotkey={settings.PrimaryStandbyHotkey.Trim()} {primaryAction} {primaryTarget}
+            Hotkey={settings.SecondaryStandbyHotkey.Trim()} {secondaryAction} {secondaryTarget}{monitorIdSection}
 
             # After IdleDisplaysOffMinutes without keyboard/mouse input, turn all monitors off with the F9-style
             # Windows global monitor-off command. Skipped while video, a presentation, or a full-screen app keeps the display on.
@@ -529,6 +544,9 @@ internal sealed class AppConfig
             IdleDisplaysOffMinutes={settings.IdleDisplaysOffMinutes}
             """;
     }
+
+    private static string SerializeStandbyMethod(DisplayStandbyMethod method) =>
+        method == DisplayStandbyMethod.Blackout ? "blackout" : "temporary-standby";
 
     private static string ExtractHotkeyText(HotkeyBinding? binding, string fallback)
     {
@@ -771,7 +789,7 @@ internal sealed class AppConfig
         var parts = value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length != 3)
         {
-            warning = "expected '<keys> <global-off|sleep|wake|toggle|temporary-standby> <target>'.";
+            warning = "expected '<keys> <global-off|sleep|wake|toggle|temporary-standby|blackout> <target>'.";
             return false;
         }
 
@@ -821,6 +839,14 @@ internal sealed class AppConfig
             value.Equals("ddc-standby", StringComparison.OrdinalIgnoreCase))
         {
             action = TrayAction.TemporaryStandby;
+            return true;
+        }
+
+        if (value.Equals("blackout", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("blackout-oled", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("oled-blackout", StringComparison.OrdinalIgnoreCase))
+        {
+            action = TrayAction.Blackout;
             return true;
         }
 

@@ -81,7 +81,8 @@ internal sealed class SettingsWindow
 
 internal sealed class AvaloniaSettingsWindow : Window
 {
-    private const string DdcModeTooltip = "DDC/CI command, monitor support varies.";
+    private const string StandbyMethodTooltip = "Blackout (OLED): covers this monitor in pure black (turns OLED pixels off with instant wake) while you keep working on another monitor. Press the hotkey again or click the black screen to wake.\n\nDDC/CI standby: puts this monitor into hardware standby until keyboard or mouse input.";
+    private const string DdcModeTooltip = "DDC/CI power command used for DDC/CI standby (monitor support varies).";
     private const string WakeDelayTooltip = "Wait this long after waking a DDC-standby display before turning all monitors off (on F9 or Idle monitors off).";
     private const string IdleOffTooltip = "Turn all monitors off with the Windows monitor-off command after this long without keyboard or mouse input. If a display is in temporary DDC standby, wakes it first and hands off cleanly. Skipped while video, a presentation, or a full-screen app keeps the display on. Any input wakes them.";
     private const string StartupTooltip = "Launch DisplayLullaby automatically after you sign in to Windows.";
@@ -96,6 +97,8 @@ internal sealed class AvaloniaSettingsWindow : Window
     private readonly Button _globalHotkeyButton;
     private readonly Button _primaryHotkeyButton;
     private readonly Button _secondaryHotkeyButton;
+    private readonly ComboBox _primaryMethodCombo;
+    private readonly ComboBox _secondaryMethodCombo;
     private readonly ComboBox _primaryTargetCombo;
     private readonly ComboBox _secondaryTargetCombo;
     private readonly ComboBox _powerModeCombo;
@@ -128,7 +131,7 @@ internal sealed class AvaloniaSettingsWindow : Window
         _onClosed = onClosed;
 
         Title = "DisplayLullaby settings";
-        Width = 520;
+        Width = 600;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -166,6 +169,8 @@ internal sealed class AvaloniaSettingsWindow : Window
         var targetOptions = BuildTargetOptions(settings.PrimaryStandbyTarget, settings.SecondaryStandbyTarget);
         _targetOptions = targetOptions;
         _secondaryControlsEnabled = targetOptions.Count(static option => option.IsDetected) != 1;
+        _primaryMethodCombo = WithTooltip(Combo(["Blackout (OLED)", "DDC/CI standby"], SerializeStandbyMethod(settings.PrimaryStandbyMethod)), StandbyMethodTooltip);
+        _secondaryMethodCombo = WithTooltip(Combo(["Blackout (OLED)", "DDC/CI standby"], SerializeStandbyMethod(settings.SecondaryStandbyMethod)), StandbyMethodTooltip);
         _primaryTargetCombo = TargetCombo(targetOptions, settings.PrimaryStandbyTarget);
         _secondaryTargetCombo = TargetCombo(targetOptions, settings.SecondaryStandbyTarget);
         _powerModeCombo = Combo(["Standby", "Suspend", "PowerOff", "SoftOff"], SerializePowerMode(settings.PowerMode));
@@ -291,9 +296,10 @@ internal sealed class AvaloniaSettingsWindow : Window
         {
             ColumnDefinitions =
             {
-                new ColumnDefinition(1.2, GridUnitType.Star),
-                new ColumnDefinition(78, GridUnitType.Pixel),
-                new ColumnDefinition(210, GridUnitType.Pixel)
+                new ColumnDefinition(120, GridUnitType.Pixel),
+                new ColumnDefinition(74, GridUnitType.Pixel),
+                new ColumnDefinition(140, GridUnitType.Pixel),
+                new ColumnDefinition(1, GridUnitType.Star)
             },
             RowDefinitions =
             {
@@ -302,16 +308,17 @@ internal sealed class AvaloniaSettingsWindow : Window
                 new RowDefinition(GridLength.Auto),
                 new RowDefinition(GridLength.Auto)
             },
-            ColumnSpacing = 10,
+            ColumnSpacing = 8,
             RowSpacing = 6
         };
 
         AddCell(grid, HeaderText("Command"), 0, 0);
         AddCell(grid, HeaderText("Hotkey"), 0, 1);
-        AddCell(grid, HeaderText("Target"), 0, 2);
-        AddHotkeyRow(grid, 1, "All monitors off", _globalHotkeyButton, null);
-        AddHotkeyRow(grid, 2, "Primary standby", _primaryHotkeyButton, _primaryTargetCombo);
-        AddHotkeyRow(grid, 3, "Secondary standby", _secondaryHotkeyButton, _secondaryTargetCombo);
+        AddCell(grid, HeaderText("Mode"), 0, 2);
+        AddCell(grid, HeaderText("Target"), 0, 3);
+        AddHotkeyRow(grid, 1, "All monitors off", _globalHotkeyButton, null, null);
+        AddHotkeyRow(grid, 2, "Primary standby", _primaryHotkeyButton, _primaryMethodCombo, _primaryTargetCombo);
+        AddHotkeyRow(grid, 3, "Secondary standby", _secondaryHotkeyButton, _secondaryMethodCombo, _secondaryTargetCombo);
 
         return Card("Hotkeys", grid);
     }
@@ -628,13 +635,18 @@ internal sealed class AvaloniaSettingsWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
 
-    private static void AddHotkeyRow(Grid grid, int row, string label, Button hotkey, ComboBox? target)
+    private static void AddHotkeyRow(Grid grid, int row, string label, Button hotkey, ComboBox? method, ComboBox? target)
     {
         AddCell(grid, Label(label), row, 0);
         AddCell(grid, hotkey, row, 1);
+        if (method is not null)
+        {
+            AddCell(grid, method, row, 2);
+        }
+
         if (target is not null)
         {
-            AddCell(grid, target, row, 2);
+            AddCell(grid, target, row, 3);
         }
     }
 
@@ -804,6 +816,7 @@ internal sealed class AvaloniaSettingsWindow : Window
     private void ApplyTargetAvailability()
     {
         _secondaryHotkeyButton.IsEnabled = _secondaryControlsEnabled;
+        _secondaryMethodCombo.IsEnabled = _secondaryControlsEnabled;
         _secondaryTargetCombo.IsEnabled = _secondaryControlsEnabled;
         if (_secondaryTestButton is not null)
         {
@@ -913,6 +926,8 @@ internal sealed class AvaloniaSettingsWindow : Window
 
         var primaryTarget = SelectedTargetValue(_primaryTargetCombo, _settings.PrimaryStandbyTarget);
         var secondaryTarget = SelectedTargetValue(_secondaryTargetCombo, _settings.SecondaryStandbyTarget);
+        var primaryMethod = ParseStandbyMethod(_primaryMethodCombo.SelectedItem as string);
+        var secondaryMethod = ParseStandbyMethod(_secondaryMethodCombo.SelectedItem as string);
         var primaryMonitorId = SelectedTargetMonitorId(_primaryTargetCombo, primaryTarget, _settings.PrimaryStandbyTarget, _settings.PrimaryStandbyMonitorId);
         var secondaryMonitorId = SelectedTargetMonitorId(_secondaryTargetCombo, secondaryTarget, _settings.SecondaryStandbyTarget, _settings.SecondaryStandbyMonitorId);
         var powerMode = ParsePowerMode(_powerModeCombo.SelectedItem as string ?? SerializePowerMode(_settings.PowerMode));
@@ -921,6 +936,8 @@ internal sealed class AvaloniaSettingsWindow : Window
         {
             PrimaryStandbyTarget = primaryTarget,
             SecondaryStandbyTarget = secondaryTarget,
+            PrimaryStandbyMethod = primaryMethod,
+            SecondaryStandbyMethod = secondaryMethod,
             PrimaryStandbyMonitorId = primaryMonitorId,
             SecondaryStandbyMonitorId = secondaryMonitorId,
             PowerMode = powerMode,
@@ -944,8 +961,12 @@ internal sealed class AvaloniaSettingsWindow : Window
             target = primary ? "DISPLAY1" : "DISPLAY2";
         }
 
-        _executeCommand(TrayAction.TemporaryStandby, target);
-        SetStatus(primary ? "Primary standby command sent." : "Secondary standby command sent.");
+        var method = ParseStandbyMethod((primary ? _primaryMethodCombo : _secondaryMethodCombo).SelectedItem as string);
+        var action = method == DisplayStandbyMethod.Blackout ? TrayAction.Blackout : TrayAction.TemporaryStandby;
+        _executeCommand(action, target);
+        SetStatus(method == DisplayStandbyMethod.Blackout
+            ? (primary ? "Primary blackout toggled." : "Secondary blackout toggled.")
+            : (primary ? "Primary standby command sent." : "Secondary standby command sent."));
     }
 
     private void TurnAllMonitorsOff()
@@ -1062,6 +1083,14 @@ internal sealed class AvaloniaSettingsWindow : Window
             ? previousMonitorId
             : string.Empty;
     }
+
+    private static string SerializeStandbyMethod(DisplayStandbyMethod method) =>
+        method == DisplayStandbyMethod.Blackout ? "Blackout (OLED)" : "DDC/CI standby";
+
+    private static DisplayStandbyMethod ParseStandbyMethod(string? text) =>
+        text is not null && text.StartsWith("Blackout", StringComparison.OrdinalIgnoreCase)
+            ? DisplayStandbyMethod.Blackout
+            : DisplayStandbyMethod.DdcStandby;
 
     private static string SerializePowerMode(MonitorPowerMode mode) =>
         mode switch

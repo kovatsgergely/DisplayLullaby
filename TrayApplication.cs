@@ -31,6 +31,7 @@ internal sealed unsafe class TrayApplication
     private readonly Dictionary<string, bool> _targetSleepState = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long Id, CancellationTokenSource Cts)> _activeWakes = new(StringComparer.OrdinalIgnoreCase);
     private readonly TemporaryStandbyCoordinator _standbyCoordinator = new();
+    private readonly BlackoutOverlayManager _blackoutOverlays = new();
     private readonly string _className = "DisplayLullabyTrayWindow";
     private long _nextWakeId;
     private HelpPopupWindow? _helpPopup;
@@ -77,6 +78,7 @@ internal sealed unsafe class TrayApplication
 
         _shuttingDown = true;
         CancelActiveWake("all");
+        _blackoutOverlays.Dispose();
         UnregisterConsoleDisplayStateNotification();
         ReleaseShutdownSnapshotPriority();
         UnregisterConfiguredHotkeys();
@@ -264,6 +266,12 @@ internal sealed unsafe class TrayApplication
             return;
         }
 
+        if (action == TrayAction.Blackout)
+        {
+            ExecuteBlackout(target, hotkeyId);
+            return;
+        }
+
         if (action == TrayAction.TemporaryStandby)
         {
             ExecuteTemporaryStandby(target, hotkeyId);
@@ -280,6 +288,12 @@ internal sealed unsafe class TrayApplication
 
         if (mode == MonitorPowerMode.On)
         {
+            if (_blackoutOverlays.DismissTarget(effectiveTarget))
+            {
+                _targetSleepState[effectiveTarget] = false;
+                return;
+            }
+
             _standbyCoordinator.OnManualWakeStarted(effectiveTarget);
             _targetSleepState[effectiveTarget] = false;
             StartBackgroundWake(effectiveTarget, WakeContext.Manual);
@@ -287,6 +301,7 @@ internal sealed unsafe class TrayApplication
             return;
         }
 
+        _blackoutOverlays.DismissTarget(effectiveTarget);
         CancelActiveWake(effectiveTarget);
         _standbyCoordinator.OnManualSleep(effectiveTarget);
 
@@ -299,6 +314,29 @@ internal sealed unsafe class TrayApplication
 
         _targetSleepState[effectiveTarget] = true;
         SyncTemporaryStandbyTimer();
+    }
+
+    private void ExecuteBlackout(string configuredTarget, int? hotkeyId = null)
+    {
+        _helpPopup?.Hide();
+        var resolvedTarget = ResolveLiveTarget(configuredTarget, hotkeyId);
+
+        if (_standbyCoordinator.MatchesActiveStandby(resolvedTarget) || _standbyCoordinator.MatchesActiveStandby(configuredTarget))
+        {
+            var activeTarget = _standbyCoordinator.ActiveStandbyTarget ?? resolvedTarget;
+            _standbyCoordinator.OnManualWakeStarted(activeTarget);
+            _targetSleepState[activeTarget] = false;
+            StartBackgroundWake(activeTarget, WakeContext.FromInput);
+            SyncTemporaryStandbyTimer();
+        }
+
+        if (!_blackoutOverlays.TryToggle(configuredTarget, resolvedTarget, out var isBlackedOut, out var effectiveDeviceName))
+        {
+            ShowBalloon("DisplayLullaby", $"Could not blackout monitor '{resolvedTarget}'.");
+            return;
+        }
+
+        _targetSleepState[effectiveDeviceName] = isBlackedOut;
     }
 
     private void ExecuteTemporaryStandby(string configuredTarget, int? hotkeyId = null)
@@ -315,6 +353,7 @@ internal sealed unsafe class TrayApplication
         }
 
         var target = ResolveLiveTarget(configuredTarget, hotkeyId);
+        _blackoutOverlays.DismissTarget(target);
         if (_standbyCoordinator.MatchesActiveStandby(target))
         {
             var activeTarget = _standbyCoordinator.ActiveStandbyTarget ?? target;
@@ -472,7 +511,7 @@ internal sealed unsafe class TrayApplication
         return new HelpPopupContent(displays, hotkeys);
     }
 
-    private static HelpHotkeyRow FormatHotkeyForHelp(HotkeyBinding hotkey, string resolvedTarget)
+    private HelpHotkeyRow FormatHotkeyForHelp(HotkeyBinding hotkey, string resolvedTarget)
     {
         var parts = hotkey.DisplayText.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var key = parts.Length > 0 ? parts[0] : hotkey.DisplayText;
@@ -487,6 +526,9 @@ internal sealed unsafe class TrayApplication
             TrayAction.Toggle => $"standby / wake {target}",
             TrayAction.GlobalOff => "turn all monitors off",
             TrayAction.TemporaryStandby => $"standby {target} until input",
+            TrayAction.Blackout => _blackoutOverlays.IsBlackedOut(target)
+                ? $"wake {target} (blackout on)"
+                : $"blackout {target} (OLED)",
             _ => hotkey.DisplayText
         };
 
@@ -514,10 +556,35 @@ internal sealed unsafe class TrayApplication
     {
         var hotkey = primary ? settings.PrimaryStandbyHotkey : settings.SecondaryStandbyHotkey;
         var target = TemporaryStandbyTarget(settings, primary);
-        return $"Temporary standby / wake {target} ({hotkey})";
+        var method = primary ? settings.PrimaryStandbyMethod : settings.SecondaryStandbyMethod;
+        return method == DisplayStandbyMethod.Blackout
+            ? $"Blackout / wake {target} ({hotkey})"
+            : $"Temporary standby / wake {target} ({hotkey})";
     }
 
-    private string TemporaryStandbyTarget(bool primary) => TemporaryStandbyTarget(_config.ToSettings(MonitorController.GetConnectedDisplays()), primary);
+    private uint GetStandbyMenuFlags(AppSettings settings, bool primary)
+    {
+        var method = primary ? settings.PrimaryStandbyMethod : settings.SecondaryStandbyMethod;
+        if (method == DisplayStandbyMethod.Blackout)
+        {
+            var target = TemporaryStandbyTarget(settings, primary);
+            if (_blackoutOverlays.IsBlackedOut(target))
+            {
+                return NativeMethods.MfString | NativeMethods.MfChecked;
+            }
+        }
+
+        return NativeMethods.MfString;
+    }
+
+    private (TrayAction Action, string Target) GetPerDisplayStandbyCommand(bool primary)
+    {
+        var settings = _config.ToSettings(MonitorController.GetConnectedDisplays());
+        var target = TemporaryStandbyTarget(settings, primary);
+        var method = primary ? settings.PrimaryStandbyMethod : settings.SecondaryStandbyMethod;
+        var action = method == DisplayStandbyMethod.Blackout ? TrayAction.Blackout : TrayAction.TemporaryStandby;
+        return (action, target);
+    }
 
     private static string TemporaryStandbyTarget(AppSettings settings, bool primary)
     {
@@ -542,8 +609,8 @@ internal sealed unsafe class TrayApplication
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
             NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuGlobalOff, "Turn all monitors off");
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
-            NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuTemporaryStandbyPrimary, FormatTemporaryStandbyMenu(menuSettings, primary: true));
-            NativeMethods.AppendMenu(menu, NativeMethods.MfString, MenuTemporaryStandbySecondary, FormatTemporaryStandbyMenu(menuSettings, primary: false));
+            NativeMethods.AppendMenu(menu, GetStandbyMenuFlags(menuSettings, primary: true), MenuTemporaryStandbyPrimary, FormatTemporaryStandbyMenu(menuSettings, primary: true));
+            NativeMethods.AppendMenu(menu, GetStandbyMenuFlags(menuSettings, primary: false), MenuTemporaryStandbySecondary, FormatTemporaryStandbyMenu(menuSettings, primary: false));
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
             AppendSessionRestoreMenu(menu);
             NativeMethods.AppendMenu(menu, NativeMethods.MfSeparator, 0, null);
@@ -605,13 +672,15 @@ internal sealed unsafe class TrayApplication
 
         if (command == MenuTemporaryStandbyPrimary)
         {
-            Execute(TrayAction.TemporaryStandby, TemporaryStandbyTarget(primary: true));
+            var (action, target) = GetPerDisplayStandbyCommand(primary: true);
+            Execute(action, target);
             return;
         }
 
         if (command == MenuTemporaryStandbySecondary)
         {
-            Execute(TrayAction.TemporaryStandby, TemporaryStandbyTarget(primary: false));
+            var (action, target) = GetPerDisplayStandbyCommand(primary: false);
+            Execute(action, target);
             return;
         }
 
@@ -794,6 +863,12 @@ internal sealed unsafe class TrayApplication
             {
                 var displayState = *(uint*)&setting->Data;
                 var displayOn = displayState != NativeMethods.PowerMonitorOff;
+                if (!displayOn)
+                {
+                    // Screens are now powered off by Windows DPMS; clear any blackout overlays so all displays wake cleanly.
+                    _blackoutOverlays.DismissAll();
+                }
+
                 var action = _standbyCoordinator.OnConsoleDisplayStateChanged(displayOn, DateTime.UtcNow);
                 if (action.Kind == ConsolePowerActionKind.WakeTargetNow)
                 {
@@ -809,6 +884,7 @@ internal sealed unsafe class TrayApplication
 
         if (wParam == NativeMethods.PbtApmResumeSuspend || wParam == NativeMethods.PbtApmResumeAutomatic)
         {
+            _blackoutOverlays.DismissAll();
             var action = _standbyCoordinator.OnSystemResume(DateTime.UtcNow);
             if (action.Kind == ConsolePowerActionKind.WakeTargetNow)
             {
@@ -1050,6 +1126,11 @@ internal sealed unsafe class TrayApplication
     private void SendAllMonitorsOff(string failurePrefix)
     {
         _helpPopup?.Hide();
+        if (_consoleDisplayPowerNotifyHandle == IntPtr.Zero)
+        {
+            _blackoutOverlays.DismissAll();
+        }
+
         if (!MonitorController.TrySendGlobalPowerOff())
         {
             ShowBalloon("DisplayLullaby", $"{failurePrefix}: {NativeMethods.LastErrorMessage()}");
@@ -1226,12 +1307,14 @@ internal sealed unsafe class TrayApplication
                 return 0;
 
             case NativeMethods.WmDisplayChange:
+                _blackoutOverlays.RefreshBounds();
                 RegisterConfiguredHotkeys(showWarnings: false);
                 return 0;
 
             case NativeMethods.WmDestroy:
                 _shuttingDown = true;
                 CancelActiveWake("all");
+                _blackoutOverlays.Dispose();
                 UnregisterConsoleDisplayStateNotification();
                 ReleaseShutdownSnapshotPriority();
                 StopTemporaryStandbyTimer();
